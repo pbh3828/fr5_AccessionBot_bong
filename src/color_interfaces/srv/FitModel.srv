@@ -1,0 +1,7 @@
+string samples_path   # samples.csv 경로
+bool include_runs     # true면 DB의 조색 기록도 쓴다 (G10)
+---
+float32[9] eps        # E 행렬, 채널(R,G,B) x 염료(R,B,Y) 행 우선
+float32[3] a0
+float32 mix_mean_de   # MIX1~6 평균 ΔE
+uint16 code           # 0, 208

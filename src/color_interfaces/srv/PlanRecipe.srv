@@ -1,0 +1,9 @@
+uint8 INITIAL=0
+uint8 CORRECTION=1
+uint8 mode
+ColorReading target    # 목표 측정값
+ColorReading current   # CORRECTION일 때 현재 결과. INITIAL이면 빈값
+CellState cell         # 섞는 튜브 총량(mix_total_ml)을 쓴다
+---
+Recipe recipe
+uint16 code            # 0, 402

@@ -1,0 +1,16 @@
+# C922 검사 설정 (P05 9.3). null은 실측으로 채울 값.
+# 읽는 노드: inspect
+camera:
+  exposure: null                    # v4l2 값 (자동 노출 끔)
+  white_balance_temperature: null   # v4l2 값 (자동 WB 끔)
+  focus: null                       # v4l2 값 (자동 초점 끔)
+
+tube_roi: null      # [x, y, w, h] px
+white_roi: null     # [x, y, w, h] px, 백라이트만 보이는 곳
+level_strip: null   # [x, y, w, h] px, 튜브 가운데 세로 띠(폭 약 10px)
+level_cal: null     # [[row_px, mL], ...] 물 10/20/30/40mL로 측정
+
+settle_s: 0.5
+n_frames: 5
+white_saturation: 250
+view_delta_e_max: 2.0

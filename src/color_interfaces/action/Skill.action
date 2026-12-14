@@ -1,0 +1,23 @@
+# goal
+uint8 HOME=0
+uint8 PICK=1
+uint8 PLACE=2
+uint8 POUR=3
+uint8 FUNNEL_INSERT=4
+uint8 FUNNEL_REMOVE=5
+uint8 STIR=6
+uint8 PRESENT=7
+uint8 skill
+string slot            # PICK·PLACE·POUR의 대상 슬롯. 나머지는 ""
+float32 amount_ml      # POUR: 이번에 따를 양
+float32 source_ml      # POUR: 원료 튜브에 남은 양
+float32 view_deg       # PRESENT: 0 또는 180
+float32 speed_scale    # 0이면 robot.yaml 기본값
+---
+# result
+uint16 code            # 0, 102, 201, 202, 204, 206, 207, 208
+float32 poured_ml      # POUR: 따르기 표로 추정한 양. 그 외 0
+---
+# feedback
+string stage           # approach, grasp, lift, move, tilt, hold, drip, upright, descend, release, stir, return
+float32 progress       # 0~1

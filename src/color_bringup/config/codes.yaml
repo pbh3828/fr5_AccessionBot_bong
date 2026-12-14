@@ -1,0 +1,23 @@
+# 결과 코드 (P04-1 6절). 이름은 color_app/codes.py의 Code 상수와 같아야 한다.
+# message는 GUI·HMI 설계서 5절 문구와 맞출 것.
+# retries: 1xx 재시도 횟수, escalate: 재시도를 다 쓰면 바꿀 2xx
+0:   {name: OK, message: ""}
+101: {name: RETAKE, message: "두 방향 측정값이 달라요. 다시 찍습니다", retries: 2, escalate: 205}
+102: {name: EMPTY_GRASP, message: "튜브를 못 잡았어요. 다시 잡습니다", retries: 2, escalate: 204}
+104: {name: FUNNEL_NOT_SEATED, message: "깔때기가 덜 꽂혔어요. 다시 꽂습니다", retries: 2, escalate: 202}
+105: {name: NOT_FOUND, message: "슬롯에 물체가 없어요. 다시 확인합니다", retries: 2, escalate: 205}
+201: {name: DROP, message: "옮기는 중 튜브를 놓쳤어요"}
+202: {name: FUNNEL_FAIL, message: "깔때기 작업에 실패했어요"}
+203: {name: RACK_MOVED, message: "랙 위치가 기준과 달라요"}
+204: {name: GRASP_FAIL, message: "튜브를 잡지 못했어요"}
+205: {name: CHECK_FAIL, message: "확인에 실패했어요 (카메라·인식)"}
+206: {name: ROBOT_ERROR, message: "로봇 오류가 났어요"}
+207: {name: PLAN_FAIL, message: "경로를 만들지 못했어요"}
+208: {name: CONFIG_MISSING, message: "설정값이 비어 있어요"}
+209: {name: NO_RESPONSE, message: "노드가 응답하지 않아요"}
+210: {name: ESTOP, message: "비상정지가 눌렸어요"}
+301: {name: LOW_SOURCE, message: "원료가 부족해요. 보충해 주세요"}
+302: {name: MIX_FULL, message: "섞는 튜브가 가득 찼어요. 비워 주세요"}
+401: {name: BUSY, message: "작업 중이에요"}
+402: {name: INFEASIBLE, message: "만들 수 없는 색이에요"}
+403: {name: NOT_ALLOWED, message: "지금 상태에서는 할 수 없어요"}

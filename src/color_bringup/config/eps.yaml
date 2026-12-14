@@ -1,0 +1,8 @@
+# fit_eps 도구가 만드는 파일. 손으로 고치지 않는다 (P04 7.3).
+# ros2 run color_model fit_eps --samples data/samples.csv --out src/color_bringup/config/eps.yaml
+E: null            # 3x3, 행 = 채널(R,G,B), 열 = 염료(R,B,Y)
+a0: null           # 물만 든 튜브의 흡광도 [R,G,B]
+fitted_at: null
+r2: null           # 염료별 R²
+mix_delta_e: null  # MIX1~6 검증 ΔE
+camera: null       # 맞출 때의 카메라 설정값 (inspect_node가 비교)

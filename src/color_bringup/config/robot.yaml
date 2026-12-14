@@ -1,0 +1,25 @@
+# 로봇·그리퍼 설정 (P05 9.1). null은 실측·티칭으로 채울 값.
+# 읽는 노드: fr5_driver, motion
+ip: 192.168.57.2
+exec_mode: servo            # servo 또는 blend (M0에서 결정)
+servo_dt: 0.008             # s
+start_tol_deg: 1.0
+goal_tol_deg: 0.5
+
+vel_scale: 0.3              # 시연 상한 (NFR-02)
+acc_scale: 0.3
+first_run_scale: 0.1        # 새 경로 첫 실행 (NFR-01)
+liquid_vel_scale: 0.1
+liquid_acc_scale: 0.05
+liquid_tilt_tol_deg: 10.0
+
+gripper_min_mm: 1.09
+gripper_max_mm: 41.79
+grip_force_pct: null
+empty_width_mm: null        # 튜브를 놓친 채 닫힌 벌림보다 조금 큰 값
+drop_tol_mm: 2.0
+
+joint_names: [j1, j2, j3, j4, j5, j6]   # fr5_moveit_config의 URDF 관절 이름과 맞출 것
+planning_group: fr5_arm                 # SRDF의 그룹 이름과 맞출 것
+tcp_link: tcp
+planning_time_s: 5.0

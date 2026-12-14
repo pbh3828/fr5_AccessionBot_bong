@@ -1,0 +1,5 @@
+string slot        # 슬롯 이름 (R, B, Y, W, MIX, TARGET, FUNNEL_SLOT, ROD_SLOT)
+---
+bool occupied
+float32 top_mm     # 측정한 튜브 윗면 높이(랙 윗면 기준). 없으면 -1
+uint16 code        # 0, 105, 205

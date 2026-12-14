@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>color_vision</name>
+  <version>0.1.0</version>
+  <description>cell_vision_node(D435, ArUco, 슬롯·깔때기), inspect_node(C922 흡광도·Lab·액면), sample_tool</description>
+  <maintainer email="pbh3828@todo.todo">박봉현</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>builtin_interfaces</exec_depend>
+  <exec_depend>cv_bridge</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>color_interfaces</exec_depend>
+  <exec_depend>color_bringup</exec_depend>
+  <exec_depend>color_model</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <!-- ArUco(cv2.aruco.ArucoDetector)는 opencv-contrib-python 4.7 이상 필요 -->
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

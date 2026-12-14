@@ -1,0 +1,5 @@
+# flange -> camera_link (P04 5.2). 이전 프로젝트 핸드아이 값. V-02에서 다시 확인.
+parent: flange
+child: camera_link
+xyz_mm: [-28.9, -56.4, 110.7]
+quat_xyzw: [0.4978, -0.4998, 0.4979, 0.5044]

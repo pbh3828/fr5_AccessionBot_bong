@@ -1,0 +1,23 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>color_app</name>
+  <version>0.1.0</version>
+  <description>task_manager_node(상태 머신, 셀 상태, SQLite), ui_node(PyQt5)</description>
+  <maintainer email="pbh3828@todo.todo">박봉현</maintainer>
+  <license>MIT</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>color_interfaces</exec_depend>
+  <exec_depend>color_bringup</exec_depend>
+  <exec_depend>color_model</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-pyqt5</exec_depend>
+  <exec_depend>python3-skimage</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

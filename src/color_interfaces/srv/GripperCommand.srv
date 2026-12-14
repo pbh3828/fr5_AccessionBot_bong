@@ -1,0 +1,7 @@
+float32 position_pct   # 0 = 닫힘(1.09mm), 100 = 열림(41.79mm)
+float32 force_pct
+float32 speed_pct
+---
+float32 width_mm       # 끝난 뒤 벌림
+bool holding
+uint16 code            # 0, 206

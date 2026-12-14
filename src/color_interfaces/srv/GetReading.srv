@@ -1,0 +1,4 @@
+# 요청 없음. 0°와 180°를 모두 찍은 뒤 부른다
+---
+ColorReading reading   # 두 장 평균
+uint16 code            # 0, 101, 205

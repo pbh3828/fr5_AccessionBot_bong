@@ -1,0 +1,5 @@
+# 요청 없음. 로봇이 HOME에 있을 때 부른다
+---
+geometry_msgs/PoseStamped[] racks   # [rack_a, rack_b], frame world
+float32[] diff_mm                   # 기준 위치와의 차이, 랙 순서
+uint16 code                         # 0, 203, 205

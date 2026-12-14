@@ -1,0 +1,5 @@
+uint16 view_deg    # 0 또는 180
+string tag         # 파일 이름 앞부분. 예: 20261221-0930_target
+---
+string image_path  # 저장한 사진 경로
+uint16 code        # 0, 205

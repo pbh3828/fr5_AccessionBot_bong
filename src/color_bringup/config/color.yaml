@@ -1,0 +1,14 @@
+# 조색 계산 설정 (P05 9.4)
+# 읽는 노드: color_model, task_manager
+total_ml: 20.0
+shot_ml: 2.0
+min_ml: 1.0
+mix_max_ml: 40.0
+source_full_ml: 30.0
+reserve_ml: 5.0
+pass_delta_e: 5.0
+infeasible_delta_e: 10.0
+max_corrections: 1          # 선택 시 3
+pour_order: [W, Y, R, B]
+eps_file: eps.yaml          # config 폴더 기준 상대 경로
+pour_table_file: pour_table.csv
