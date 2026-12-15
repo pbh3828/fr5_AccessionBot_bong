@@ -35,6 +35,8 @@ def plan_commands(data, ids, speed):
             steps.append((f'MoveL → {arg}', kind, c.movel(ids[arg], speed)))
         elif kind == 'gripper':
             steps.append((f'그리퍼 {arg} ({grip[arg]}%)', kind, c.move_gripper(grip[arg])))
+        elif kind == 'wait':
+            steps.append((f'{float(arg):g}초 멈춤', kind, None))
         else:
             steps.append((f'확인: {arg}', kind, None))
     return setup, steps
@@ -99,6 +101,10 @@ def main(args=None):
         time.sleep(P('grip_settle_s'))           # ActGripper 직후 여유
 
         for i, (desc, kind, cmd) in enumerate(steps, 1):
+            if kind == 'wait':
+                print(f'[{i}/{len(steps)}] {desc}')
+                time.sleep(float(teach_file.step_of(data['sequence'][i - 1])[1]))
+                continue
             if kind == 'check':
                 if input(f'[{i}/{len(steps)}] {desc}. Enter = 계속, q = 끝: ').strip().lower() == 'q':
                     print('끝냈어요.')
@@ -116,7 +122,12 @@ def main(args=None):
                 print(f'[{i}/{len(steps)}] {desc}')
             io.call_ok(cmd)
             if kind in ('movej', 'movel'):
-                io.wait_motion_done()
+                # 이동 끝 신호 + 실제 도착을 같이 본다 (그리퍼 직후 신호가 먼저 '끝남'으로 읽히는 문제)
+                target = data['points'][teach_file.step_of(data['sequence'][i - 1])[1]]
+                if kind == 'movej':
+                    io.wait_arrive(joints=target['joints_deg'])
+                else:
+                    io.wait_arrive(tcp=target['tcp'])
             else:
                 time.sleep(P('grip_settle_s'))
         print('순서를 모두 끝냈어요.')

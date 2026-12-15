@@ -5,7 +5,8 @@ import os
 import yaml
 
 DEFAULT_FILE = os.path.join('src', 'cm_teach_test', 'config', 'teach_points.yaml')
-STEP_KINDS = ('movej', 'movel', 'gripper', 'check')
+STEP_KINDS = ('movej', 'movel', 'gripper', 'check', 'wait')
+MAX_WAIT_S = 30.0
 
 
 def find_file(path=None):
@@ -70,6 +71,9 @@ def preflight(data, start_tcp=None):
                 if d > max_lin:
                     problems.append(f'{i}번 movel {arg}: 직선 {d:.0f}mm > {max_lin:.0f}mm')
             prev_tcp = p['tcp']
+        elif kind == 'wait':
+            if not isinstance(arg, (int, float)) or not 0 < arg <= MAX_WAIT_S:
+                problems.append(f'{i}번 wait {arg!r}: 0보다 크고 {MAX_WAIT_S:.0f}초 이하 숫자여야 해요')
         elif kind == 'gripper' and grip.get(arg) is None:
             problems.append(f'{i}번 gripper {arg}: gripper.{arg} 값이 없어요')
     if not data.get('sequence'):

@@ -8,6 +8,7 @@
 - MoveJ/MoveL 응답은 이동이 끝나기 전에 온다 -> wait_motion_done()으로 기다린다
 - 점 번호는 1부터 연속, 같은 번호는 덮어쓴다. 서버를 다시 켜면 점이 사라진다
 """
+import math
 import re
 import threading
 import time
@@ -143,6 +144,35 @@ class CmdIO:
                 return
             if time.time() - t0 > timeout_s:
                 raise CommandError(f'이동 완료 대기 시간 초과 ({timeout_s}s)')
+            time.sleep(poll_s)
+
+    def wait_arrive(self, tcp=None, joints=None, pos_tol_mm=1.0, joint_tol_deg=0.3,
+                    timeout_s=60.0, poll_s=0.1, stable=2):
+        """이동 끝 신호 + 실제로 목표에 도착했는지 둘 다 볼 때까지 기다린다.
+
+        GetRobotMotionDone 만 보면, 그리퍼 명령 직후처럼 이동이 아직 시작되지 않았을 때
+        '끝남'(1)으로 읽혀 다음 명령이 줄줄이 나간다 (12-15 깔때기: 들기 중에 그리퍼가 열림).
+        """
+        t0 = time.time()
+        streak = 0
+        last = ''
+        while True:
+            ok = self.motion_done()
+            if ok and tcp is not None:
+                cur = self.tcp_pose()
+                d = math.dist(cur[:3], tcp[:3])
+                ok = d <= pos_tol_mm
+                last = f'목표까지 {d:.1f}mm'
+            if ok and joints is not None:
+                cur = self.joints_deg()
+                d = max(abs(a - b) for a, b in zip(cur, joints))
+                ok = d <= joint_tol_deg
+                last = f'관절 차이 {d:.2f}°'
+            streak = streak + 1 if ok else 0
+            if streak >= stable:
+                return
+            if time.time() - t0 > timeout_s:
+                raise CommandError(f'{timeout_s:.0f}초 안에 목표에 도착하지 못했어요 ({last})')
             time.sleep(poll_s)
 
     def stop(self):

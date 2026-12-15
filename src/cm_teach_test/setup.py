@@ -24,6 +24,7 @@ setup(
         'console_scripts': [
             'pick_place_test = cm_teach_test.pick_place_test:main',
             'record_points = cm_teach_test.record_points:main',
+            'funnel_pick = cm_teach_test.funnel_pick:main',
         ],
     },
 )

@@ -58,3 +58,21 @@ def test_template_file_parses():
     d = teach_file.load(path)
     probs = teach_file.preflight(d)
     assert probs and all('기록되지' in p for p in probs)   # 템플릿은 좌표만 비어 있음
+
+
+def test_wait_arrive_ignores_early_done_flag():
+    """이동 끝 신호가 먼저 1이어도, 실제로 도착할 때까지 기다린다 (12-15 깔때기 문제)."""
+    io = c.CmdIO.__new__(c.CmdIO)
+    poses = iter([[0, 0, 300]] * 3 + [[0, 0, 250]] * 3 + [[0, 0, 200.4]] * 10)
+    io.motion_done = lambda: True                        # 처음부터 '끝남'으로 읽히는 상황
+    io.tcp_pose = lambda: next(poses) + [180, 0, 0]
+    io.wait_arrive(tcp=[0, 0, 200, 180, 0, 0], poll_s=0.0)
+    assert next(poses)[2] == 200.4                       # 200.4 에 도착한 뒤에야 끝남
+
+
+def test_wait_arrive_timeout():
+    io = c.CmdIO.__new__(c.CmdIO)
+    io.motion_done = lambda: True
+    io.tcp_pose = lambda: [0, 0, 300, 180, 0, 0]
+    with pytest.raises(c.CommandError):
+        io.wait_arrive(tcp=[0, 0, 200, 180, 0, 0], timeout_s=0.05, poll_s=0.01)

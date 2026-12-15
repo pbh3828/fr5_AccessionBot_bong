@@ -1,0 +1,282 @@
+"""funnel_pick - 깔때기 마커(ID 2)를 보고 잡아서 MIX 튜브에 꽂는다 (cmd_server + D435).
+
+    ros2 run cm_teach_test funnel_pick --ros-args -p mode:=teach   # 기준 마커 위치 저장
+    ros2 run cm_teach_test funnel_pick --ros-args -p mode:=check   # 보고 계산만 (잡지 않음)
+    ros2 run cm_teach_test funnel_pick                             # 실제로 잡아서 꽂기 (mode:=run)
+
+순서 (run):
+  그리퍼 열기 → MoveJ CM_FUNNEL_LOOK → 마커 15장 → 잡는 점 계산
+  → MoveL 접근점(잡는 점 + pre_mm) → MoveL 잡는 점 → 잡기 → 확인
+  → MoveL 들기(+lift_mm) → MoveJ CM_FUNNEL_PLACE_ABOVE → MoveL CM_FUNNEL_PLACE_DOWN
+  → 그리퍼 열기 → MoveL CM_FUNNEL_PLACE_ABOVE
+
+파라미터: mode(teach|check|run), points_file, speed(최대 30), step(true면 단계마다 Enter),
+         grip_settle_s(1.5), save_dir(data/look), show(true면 카메라 창),
+         confirm_grasp(true면 잡은 뒤 한 번 멈춤)
+
+한 번에 쭉: --ros-args -p step:=false -p confirm_grasp:=false  (MOVE 입력만 남는다)
+"""
+import datetime
+import math
+import threading
+import time
+
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
+
+from cm_teach_test import cmd_io as c
+from cm_teach_test import funnel_geom as g
+from cm_teach_test import live_view
+from cm_teach_test import teach_file
+
+DEFAULT_FILE = 'src/cm_teach_test/config/funnel_points.yaml'
+MAX_SPEED = 30.0
+
+
+class Stop(Exception):
+    pass
+
+
+def need_point(data, name, joints=False):
+    p = (data.get('points') or {}).get(name) or {}
+    if p.get('tcp') is None or (joints and p.get('joints_deg') is None):
+        raise Stop(f'{name} 점이 기록되지 않았어요 (record_points 로 기록)')
+    return p
+
+
+def grasp_pct(data):
+    gp = (data.get('gripper') or {}).get('grasp')
+    if gp is not None:
+        return int(gp)
+    w = data.get('bar_width_mm')
+    if w is None:
+        raise Stop('gripper.grasp 또는 bar_width_mm 를 채워 주세요')
+    return g.grasp_percent(float(w))
+
+
+def fmt(p):
+    return f'({p[0]:.1f}, {p[1]:.1f}, {p[2]:.1f} | {p[3]:.1f}, {p[4]:.1f}, {p[5]:.1f})'
+
+
+def measure(io, cam, data, save_dir):
+    """지금 자세에서 마커를 보고 -> (planar (x,y,z,yaw), 결과 dict)."""
+    v = data['vision']
+    he = data['hand_eye']
+    from cm_teach_test import rs_marker
+    flange = io.tcp_pose()
+    res = rs_marker.look(cam, int(v['marker_id']), float(v['marker_size_mm']),
+                         int(v['frames']), save_dir=save_dir)
+    print(f'  마커 인식 {res["n_ok"]}/{res["n_total"]}장, 크기 {res["side_px"]:.0f}px'
+          + (f', 사진 {res["image_path"]}' if res['image_path'] else ''))
+    if res['n_ok'] < int(v['min_ok']):
+        raise Stop(f'마커가 {res["n_ok"]}장만 인식됐어요 (최소 {v["min_ok"]}). 조명·거리를 확인하세요')
+    T_bm = g.marker_in_base(flange, g.T_from_quat(he['translation_mm'], he['quat_xyzw']),
+                            g.T_link_opt(cam.d2c_mm), res['T_opt_marker'])
+    m = g.planar(T_bm)
+    print(f'  마커 위치(로봇 좌표) x {m[0]:.1f}  y {m[1]:.1f}  z {m[2]:.1f} mm, 방향 {m[3]:.1f}°')
+    return m, res
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = rclpy.create_node('funnel_pick')
+    for k, v in (('mode', 'run'), ('points_file', ''), ('speed', 0.0), ('step', True),
+                 ('grip_settle_s', 1.5), ('save_dir', 'data/look'), ('show', True),
+                 ('confirm_grasp', True)):
+        node.declare_parameter(k, v)
+    P = lambda k: node.get_parameter(k).value  # noqa: E731
+    ex = MultiThreadedExecutor()
+    ex.add_node(node)
+    spin_thread = threading.Thread(target=ex.spin, daemon=True)
+    spin_thread.start()
+
+    mode = P('mode')
+    path = P('points_file') or DEFAULT_FILE
+    io = cam = None
+    code = 0
+    try:
+        if mode not in ('teach', 'check', 'run'):
+            raise Stop(f'mode 는 teach, check, run 중 하나: {mode}')
+        data = teach_file.load(path)
+        speed = float(P('speed') or data.get('speed_pct', 10))
+        if not 0 < speed <= MAX_SPEED:
+            raise Stop(f'속도 {speed}%는 안 돼요 (0 < speed <= {MAX_SPEED})')
+        v = data['vision']
+        look = need_point(data, 'CM_FUNNEL_LOOK', joints=True)
+        taught_grasp = need_point(data, 'CM_FUNNEL_GRASP')['tcp']
+        if mode == 'run':
+            above = need_point(data, 'CM_FUNNEL_PLACE_ABOVE', joints=True)
+            down = need_point(data, 'CM_FUNNEL_PLACE_DOWN')
+            gpct = grasp_pct(data)
+        ref = v.get('reference')
+        if mode != 'teach' and not ref:
+            raise Stop('기준 마커 위치가 없어요. 먼저 mode:=teach 를 실행하세요')
+
+        print(f'파일: {path}\n모드: {mode}   속도 {speed}%')
+        io = c.CmdIO(node)
+        if not io.wait_ready(5.0):
+            raise Stop('cmd_server가 없어요 (ros2 run fairino_hardware_v3_9_7 ros2_cmd_server)')
+        from cm_teach_test import rs_marker
+        try:
+            cam = rs_marker.D435()
+        except ImportError:
+            raise Stop('pyrealsense2가 없어요: pip3 install --user pyrealsense2')
+        except RuntimeError as e:
+            raise Stop(f'D435를 열 수 없어요: {e} (funnel_check·aruco_view·realsense 노드를 끄세요)')
+
+        viewer = None
+
+        def say(status=None, lines=None):
+            if viewer is not None:
+                if status is not None:
+                    viewer.status = status
+                if lines is not None:
+                    viewer.lines = list(lines)
+
+        def run_seq(cam_used):
+            print('\nE-STOP에 손이 닿는지 확인하세요. 로봇이 CM_FUNNEL_LOOK 으로 움직입니다.')
+            if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
+                raise Stop('취소했어요')
+
+            def step(desc):
+                if P('step'):
+                    a = input(f'  → {desc}. Enter = 진행, q = 끝: ').strip().lower()
+                    if a == 'q':
+                        raise Stop('끝냈어요')
+                else:
+                    print(f'  → {desc}')
+
+            def move(cmd, desc, tcp=None, joints=None):
+                step(desc)
+                say(f'moving: {cmd}')
+                io.call_ok(cmd)
+                io.wait_arrive(tcp=tcp, joints=joints)     # 실제로 도착할 때까지
+
+            def grip(pct, desc):
+                step(desc)
+                say(f'gripper {pct}%')
+                io.call_ok(c.move_gripper(pct))
+                time.sleep(P('grip_settle_s'))
+                say('ready')
+
+            # 확인 자세로
+            io.call_ok(c.act_gripper())
+            io.call_ok(c.jnt_point(1, look['joints_deg']))
+            if mode == 'run':
+                grip(100, '그리퍼 열기')
+            move(c.movej(1, speed), 'MoveJ → CM_FUNNEL_LOOK', joints=look['joints_deg'])
+            time.sleep(0.5)                                  # 흔들림이 멈출 때까지
+            say('measuring')
+            m, res = measure(io, cam_used, data, P('save_dir'))
+            say('measured', [f'detected {res["n_ok"]}/{res["n_total"]}   {res["side_px"]:.0f}px',
+                             f'marker x {m[0]:.1f}  y {m[1]:.1f}  z {m[2]:.1f} mm   yaw {m[3]:.1f} deg'])
+
+            if mode == 'teach':
+                data['vision']['reference'] = {
+                    'x': round(m[0], 2), 'y': round(m[1], 2), 'z': round(m[2], 2),
+                    'yaw_deg': round(m[3], 2), 'side_px': round(res['side_px'], 1),
+                    'at': datetime.datetime.now().isoformat(timespec='seconds')}
+                teach_file.save(path, data)
+                print('기준 마커 위치를 저장했어요. 이제 mode:=check 로 확인하세요.')
+                return
+
+            r = (ref['x'], ref['y'], ref['z'], ref['yaw_deg'])
+            dxy = math.hypot(m[0] - r[0], m[1] - r[1])
+            dyaw = g.wrap_deg(m[3] - r[3])
+            dz = m[2] - r[2]
+            print(f'  기준과 차이: 이동 {dxy:.1f} mm, 회전 {dyaw:+.1f}°, 높이 {dz:+.1f} mm')
+            say(lines=(viewer.lines if viewer else []) +
+                [f'vs reference: shift {dxy:.1f} mm   rot {dyaw:+.1f} deg   dz {dz:+.1f} mm'])
+            if dxy > v['max_shift_mm'] or abs(dyaw) > v['max_yaw_deg'] or abs(dz) > v['max_dz_mm']:
+                raise Stop(f'기준보다 너무 많이 달라요 (허용: {v["max_shift_mm"]}mm, '
+                           f'{v["max_yaw_deg"]}°, 높이 {v["max_dz_mm"]}mm). 깔때기 위치를 확인하세요')
+
+            grasp = g.correct_pose(taught_grasp, r, m)
+            pre = g.offset_z(grasp, float(data.get('pre_mm', 60)))
+            lift = g.offset_z(grasp, float(data.get('lift_mm', 120)))
+            print(f'  잡는 점 (찍은 값)  {fmt(taught_grasp)}')
+            print(f'  잡는 점 (계산)     {fmt(grasp)}')
+            print(f'  접근점             {fmt(pre)}')
+            say(lines=(viewer.lines if viewer else []) +
+                [f'grasp taught   {fmt(taught_grasp)}', f'grasp computed {fmt(grasp)}'])
+            if mode == 'check':
+                print('check 모드라 여기서 멈춰요. 계산한 잡는 점이 찍은 값과 몇 mm 안이면 정상이에요.')
+                return
+
+            # 점 등록 (번호는 1부터 연속)
+            io.call_ok(c.cart_point(1, pre))
+            io.call_ok(c.cart_point(2, grasp))
+            io.call_ok(c.cart_point(3, lift))
+            io.call_ok(c.cart_point(4, down['tcp']))
+            io.call_ok(c.cart_point(5, above['tcp']))
+            io.call_ok(c.jnt_point(2, above['joints_deg']))
+
+            start = io.tcp_pose()
+            for a, b, name in ((start, pre, '접근점'), (pre, lift, '들기')):
+                d = math.dist(a[:3], b[:3])
+                if d > data.get('max_linear_mm', 250):
+                    raise Stop(f'{name}까지 직선 {d:.0f}mm 가 너무 길어요')
+
+            move(c.movel(1, speed), 'MoveL → 접근점 (잡는 점 위)', tcp=pre)
+            move(c.movel(2, speed), 'MoveL → 잡는 점', tcp=grasp)
+            grip(gpct, f'잡기 ({gpct}%)')
+            if P('confirm_grasp') and \
+                    input('  깔때기를 제대로 잡았나요? Enter = 계속, q = 끝: ').strip().lower() == 'q':
+                raise Stop('끝냈어요 (그리퍼는 잡은 채로 있어요)')
+            move(c.movel(3, speed), 'MoveL → 들기', tcp=lift)
+            move(c.movej(2, speed), 'MoveJ → CM_FUNNEL_PLACE_ABOVE', joints=above['joints_deg'])
+            move(c.movel(4, speed), 'MoveL → CM_FUNNEL_PLACE_DOWN (꽂기)', tcp=down['tcp'])
+            grip(100, '그리퍼 열기')
+            move(c.movel(5, speed), 'MoveL → CM_FUNNEL_PLACE_ABOVE (빠지기)', tcp=above['tcp'])
+            print('깔때기를 MIX 튜브에 꽂았어요.')
+
+        if P('show'):
+            proxy = live_view.CamProxy(cam)
+            viewer = live_view.Viewer(cam, int(v['marker_id']), float(v['marker_size_mm']))
+            box = {}
+
+            def worker():
+                try:
+                    run_seq(proxy)
+                except BaseException as e:  # noqa: BLE001 메인 스레드에서 다시 던진다
+                    box['err'] = e
+
+            th = threading.Thread(target=worker, daemon=True)
+            th.start()
+            try:
+                while th.is_alive():
+                    viewer.tick(proxy)
+                t_end = time.time() + 3.0              # 끝난 뒤 결과 화면을 잠깐 더 보여 준다
+                while time.time() < t_end:
+                    viewer.tick(proxy)
+            finally:
+                viewer.close()
+            if 'err' in box:
+                raise box['err']
+        else:
+            run_seq(cam)
+    except Stop as e:
+        print('멈춤:', e)
+        code = 1
+    except KeyboardInterrupt:
+        print('\nCtrl+C: 정지합니다')
+        if io is not None:
+            io.stop()
+        code = 1
+    except c.CommandError as e:
+        print('오류:', e)
+        if io is not None:
+            io.stop()
+        code = 1
+    finally:
+        if cam is not None:
+            cam.close()
+        ex.shutdown()
+        node.destroy_node()
+        rclpy.shutdown()
+        spin_thread.join(timeout=2.0)
+    raise SystemExit(code)
+
+
+if __name__ == '__main__':
+    main()
