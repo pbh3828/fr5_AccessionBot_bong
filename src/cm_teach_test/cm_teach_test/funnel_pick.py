@@ -9,6 +9,8 @@
   → MoveL 접근점(잡는 점 + pre_mm) → MoveL 잡는 점 → 잡기 → 확인
   → MoveL 들기(+lift_mm) → MoveJ CM_FUNNEL_PLACE_ABOVE → MoveL CM_FUNNEL_PLACE_DOWN
   → 그리퍼 열기 → MoveL CM_FUNNEL_PLACE_ABOVE
+  action: stir 이면 PLACE_DOWN 에서 놓지 않고 위아래로 젓은 뒤 (stir.count, stroke_mm, speed_pct)
+  → PLACE_ABOVE → MoveJ 들기 자리 → MoveL 잡았던 점 → 열기 → 접근점 (원래 꽂이에 돌려놓기)
 
 파라미터: mode(teach|check|run), points_file, speed(최대 30), step(true면 단계마다 Enter),
          grip_settle_s(1.5), save_dir(data/look), show(true면 카메라 창),
@@ -102,11 +104,12 @@ def main(args=None):
         if not 0 < speed <= MAX_SPEED:
             raise Stop(f'속도 {speed}%는 안 돼요 (0 < speed <= {MAX_SPEED})')
         v = data['vision']
-        look = need_point(data, 'CM_FUNNEL_LOOK', joints=True)
-        taught_grasp = need_point(data, 'CM_FUNNEL_GRASP')['tcp']
+        pf = data.get('point_prefix', 'CM_FUNNEL')   # 젓는 봉은 CM_STIR
+        look = need_point(data, f'{pf}_LOOK', joints=True)
+        taught_grasp = need_point(data, f'{pf}_GRASP')['tcp']
         if mode == 'run':
-            above = need_point(data, 'CM_FUNNEL_PLACE_ABOVE', joints=True)
-            down = need_point(data, 'CM_FUNNEL_PLACE_DOWN')
+            above = need_point(data, f'{pf}_PLACE_ABOVE', joints=True)
+            down = need_point(data, f'{pf}_PLACE_DOWN')
             gpct = grasp_pct(data)
         ref = v.get('reference')
         if mode != 'teach' and not ref:
@@ -134,7 +137,7 @@ def main(args=None):
                     viewer.lines = list(lines)
 
         def run_seq(cam_used):
-            print('\nE-STOP에 손이 닿는지 확인하세요. 로봇이 CM_FUNNEL_LOOK 으로 움직입니다.')
+            print(f'\nE-STOP에 손이 닿는지 확인하세요. 로봇이 {pf}_LOOK 으로 움직입니다.')
             if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
                 raise Stop('취소했어요')
 
@@ -146,8 +149,9 @@ def main(args=None):
                 else:
                     print(f'  → {desc}')
 
-            def move(cmd, desc, tcp=None, joints=None):
-                step(desc)
+            def move(cmd, desc, tcp=None, joints=None, quiet=False):
+                if not quiet:
+                    step(desc)
                 say(f'moving: {cmd}')
                 io.call_ok(cmd)
                 io.wait_arrive(tcp=tcp, joints=joints)     # 실제로 도착할 때까지
@@ -164,7 +168,7 @@ def main(args=None):
             io.call_ok(c.jnt_point(1, look['joints_deg']))
             if mode == 'run':
                 grip(100, '그리퍼 열기')
-            move(c.movej(1, speed), 'MoveJ → CM_FUNNEL_LOOK', joints=look['joints_deg'])
+            move(c.movej(1, speed), f'MoveJ → {pf}_LOOK', joints=look['joints_deg'])
             time.sleep(0.5)                                  # 흔들림이 멈출 때까지
             say('measuring')
             m, res = measure(io, cam_used, data, P('save_dir'))
@@ -182,14 +186,16 @@ def main(args=None):
 
             r = (ref['x'], ref['y'], ref['z'], ref['yaw_deg'])
             dxy = math.hypot(m[0] - r[0], m[1] - r[1])
-            dyaw = g.wrap_deg(m[3] - r[3])
+            # 정사각형 손잡이(symmetry_deg 90)는 90° 돌려 잡아도 같다 → 가장 적게 도는 쪽
+            dyaw = g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
+            m = (m[0], m[1], m[2], r[3] + dyaw)
             dz = m[2] - r[2]
             print(f'  기준과 차이: 이동 {dxy:.1f} mm, 회전 {dyaw:+.1f}°, 높이 {dz:+.1f} mm')
             say(lines=(viewer.lines if viewer else []) +
                 [f'vs reference: shift {dxy:.1f} mm   rot {dyaw:+.1f} deg   dz {dz:+.1f} mm'])
             if dxy > v['max_shift_mm'] or abs(dyaw) > v['max_yaw_deg'] or abs(dz) > v['max_dz_mm']:
                 raise Stop(f'기준보다 너무 많이 달라요 (허용: {v["max_shift_mm"]}mm, '
-                           f'{v["max_yaw_deg"]}°, 높이 {v["max_dz_mm"]}mm). 깔때기 위치를 확인하세요')
+                           f'{v["max_yaw_deg"]}°, 높이 {v["max_dz_mm"]}mm). 물체 위치를 확인하세요')
 
             grasp = g.correct_pose(taught_grasp, r, m)
             pre = g.offset_z(grasp, float(data.get('pre_mm', 60)))
@@ -221,14 +227,39 @@ def main(args=None):
             move(c.movel(2, speed), 'MoveL → 잡는 점', tcp=grasp)
             grip(gpct, f'잡기 ({gpct}%)')
             if P('confirm_grasp') and \
-                    input('  깔때기를 제대로 잡았나요? Enter = 계속, q = 끝: ').strip().lower() == 'q':
+                    input('  제대로 잡았나요? Enter = 계속, q = 끝: ').strip().lower() == 'q':
                 raise Stop('끝냈어요 (그리퍼는 잡은 채로 있어요)')
             move(c.movel(3, speed), 'MoveL → 들기', tcp=lift)
-            move(c.movej(2, speed), 'MoveJ → CM_FUNNEL_PLACE_ABOVE', joints=above['joints_deg'])
-            move(c.movel(4, speed), 'MoveL → CM_FUNNEL_PLACE_DOWN (꽂기)', tcp=down['tcp'])
+            lift_joints = io.joints_deg()                   # 돌아올 때 MoveJ 로 쓴다
+            io.call_ok(c.jnt_point(3, lift_joints))
+            move(c.movej(2, speed), f'MoveJ → {pf}_PLACE_ABOVE', joints=above['joints_deg'])
+            move(c.movel(4, speed), f'MoveL → {pf}_PLACE_DOWN (넣기)', tcp=down['tcp'])
+
+            if data.get('action', 'place') != 'stir':
+                grip(100, '그리퍼 열기')
+                move(c.movel(5, speed), f'MoveL → {pf}_PLACE_ABOVE (빠지기)', tcp=above['tcp'])
+                print('놓았어요.')
+                return
+
+            # 젓기: DOWN 에서 위아래 왕복 → 빼서 원래 꽂이에 돌려놓기
+            st = data.get('stir') or {}
+            n = int(st.get('count', 5))
+            stroke = float(st.get('stroke_mm', 30))
+            sv = min(float(st.get('speed_pct', speed)), 30.0)
+            up = g.offset_z(down['tcp'], stroke)
+            io.call_ok(c.cart_point(6, up))
+            step(f'젓기 {n}번 (위아래 {stroke:.0f}mm, 속도 {sv:.0f}%)')
+            for i in range(n):
+                say(f'stir {i + 1}/{n}')
+                move(c.movel(6, sv), '', tcp=up, quiet=True)
+                move(c.movel(4, sv), '', tcp=down['tcp'], quiet=True)
+            print(f'  젓기 {n}번 끝')
+            move(c.movel(5, speed), f'MoveL → {pf}_PLACE_ABOVE (봉 빼기)', tcp=above['tcp'])
+            move(c.movej(3, speed), 'MoveJ → 들기 자리 (꽂이 위로 돌아가기)', joints=lift_joints)
+            move(c.movel(2, speed), 'MoveL → 잡았던 점 (꽂이에 꽂기)', tcp=grasp)
             grip(100, '그리퍼 열기')
-            move(c.movel(5, speed), 'MoveL → CM_FUNNEL_PLACE_ABOVE (빠지기)', tcp=above['tcp'])
-            print('깔때기를 MIX 튜브에 꽂았어요.')
+            move(c.movel(1, speed), 'MoveL → 접근점 (빠지기)', tcp=pre)
+            print('저어서 봉을 꽂이에 돌려놓았어요.')
 
         if P('show'):
             proxy = live_view.CamProxy(cam)

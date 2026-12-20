@@ -57,7 +57,7 @@ def test_template_file_parses():
     path = os.path.join(os.path.dirname(__file__), '..', 'config', 'teach_points.yaml')
     d = teach_file.load(path)
     probs = teach_file.preflight(d)
-    assert probs and all('기록되지' in p for p in probs)   # 템플릿은 좌표만 비어 있음
+    assert all('기록되지' in p for p in probs), probs   # 찍은 점이 있으면 문제 없음, 없으면 '기록되지 않음'만
 
 
 def test_wait_arrive_ignores_early_done_flag():

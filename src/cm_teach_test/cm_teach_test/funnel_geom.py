@@ -75,6 +75,14 @@ def wrap_deg(a):
     return (a + 180.0) % 360.0 - 180.0
 
 
+def fold_deg(a, sym_deg):
+    """대칭 물체의 회전 차이를 가장 작은 쪽으로. 정사각형 손잡이 sym=90 이면 -45~45°.
+    sym_deg 가 0 이하면 그대로 (-180~180°)."""
+    if sym_deg <= 0:
+        return wrap_deg(a)
+    return (a + sym_deg / 2.0) % sym_deg - sym_deg / 2.0
+
+
 def correct_pose(taught_pose6, ref, new):
     """기준 마커(ref)에서 찍은 자세를 새 마커(new) 기준으로 옮긴다.
 

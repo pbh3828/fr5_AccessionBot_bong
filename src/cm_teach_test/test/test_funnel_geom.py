@@ -61,3 +61,10 @@ def test_wrap_and_grasp_percent():
     assert g.wrap_deg(190) == pytest.approx(-170)
     assert g.grasp_percent(10.0) == 17                   # 폭 10mm -> 8mm 명령
     assert g.grasp_percent(29.3) == 64
+
+
+def test_fold_deg_square_handle():
+    assert abs(g.fold_deg(80.0, 90) - (-10.0)) < 1e-9
+    assert abs(g.fold_deg(-50.0, 90) - 40.0) < 1e-9
+    assert abs(g.fold_deg(30.0, 90) - 30.0) < 1e-9
+    assert abs(g.fold_deg(190.0, 0) - (-170.0)) < 1e-9
