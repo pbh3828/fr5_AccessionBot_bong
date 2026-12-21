@@ -3,6 +3,7 @@
     ros2 run cm_teach_test pour_test --ros-args -p dry_run:=true              # 계산한 자세만 출력
     ros2 run cm_teach_test pour_test --ros-args -p angle:=90 -p wait:=4       # 한 단계씩 (Enter)
     ros2 run cm_teach_test pour_test --ros-args -p angle:=90 -p wait:=4 -p step:=false
+    ros2 run cm_teach_test pour_test --ros-args -p ml:=3 -p have:=22 -p step:=false  # 양으로 (각도 자동)
 
 순서:
   열기 → MoveJ CM_PICK_SAFE → MoveL CM_PICK_PRE → MoveL CM_PICK_GRASP → 잡기
@@ -13,7 +14,7 @@
   → MoveJ CM_PICK_LIFT → MoveL CM_PICK_GRASP → 열기 → MoveL CM_PICK_PRE → MoveL CM_PICK_SAFE
 
 따르는 자세는 찍은 CM3_POUR_TILT 의 튜브 입구를 축으로 계산한다 (pour_geom).
-파라미터: angle(목표 각도, 0=세움 90=수평), wait(초), speed(이동 %, 최대 30),
+파라미터: angle(목표 각도, 0=세움 90=수평), ml·have(따를 양·지금 튜브 양 mL, 주면 각도를 pour_table 에서 찾음), wait(초), speed(이동 %, 최대 30),
          tilt_speed(기울이기 %, 최대 30), step, dry_run, points_file, grip_settle_s
 """
 import math
@@ -81,7 +82,7 @@ def plan(data, angle):
 def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('pour_test')
-    for k, v in (('angle', 90.0), ('wait', 3.0), ('speed', 0.0), ('tilt_speed', 0.0),
+    for k, v in (('angle', 90.0), ('ml', 0.0), ('have', 0.0), ('wait', 3.0), ('speed', 0.0), ('tilt_speed', 0.0),
                  ('step', True), ('dry_run', False), ('points_file', ''),
                  ('grip_settle_s', 1.5), ('drip_s', 1.0)):
         # angle:=90 처럼 정수로 줘도 되게 (ROS 는 90 을 INTEGER 로 읽어서 DOUBLE 과 충돌)
@@ -105,6 +106,15 @@ def main(args=None):
         speed = float(P('speed') or data.get('speed_pct', 10))
         tspeed = float(P('tilt_speed') or (data.get('pour') or {}).get('tilt_speed_pct', speed))
         angle, wait = float(P('angle')), float(P('wait'))
+        ml, have = float(P('ml')), float(P('have'))
+        if ml > 0:
+            if have <= 0:
+                raise Stop('ml 을 쓰려면 지금 튜브 양 have(mL)도 주세요. 예: -p ml:=3 -p have:=22')
+            try:
+                angle = round(pg.angle_for_volume(data['pour_table'], have, ml), 1)
+            except (KeyError, ValueError) as e:
+                raise Stop(f'각도를 못 정했어요: {e}')
+            print(f'{have:g}mL 에서 {ml:g}mL 따르기 → {angle:.1f}° (남을 양 {have - ml:g}mL, 오차 약 ±1.5mL)')
         for name, v in (('speed', speed), ('tilt_speed', tspeed)):
             if not 0 < v <= MAX_SPEED:
                 raise Stop(f'{name} {v}% 는 안 돼요 (0 < v <= {MAX_SPEED})')
@@ -200,6 +210,8 @@ def main(args=None):
         move(c.movel(1, speed), 'MoveL → CM_PICK_PRE', tcp=pts['CM_PICK_PRE']['tcp'])
         move(c.movel(5, speed), 'MoveL → CM_PICK_SAFE', tcp=pts['CM_PICK_SAFE']['tcp'])
         print('따르고 튜브를 돌려놓았어요. MIX 무게를 재 보세요.')
+        if ml > 0:
+            print(f'예상: {ml:g}mL 따름, 튜브에 {have - ml:g}mL 남음')
     except Stop as e:
         print('멈춤:', e)
         code = 1

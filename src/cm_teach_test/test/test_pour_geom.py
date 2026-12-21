@@ -28,3 +28,19 @@ def test_angle_steps():
     s = pg.angle_steps(45, 90, 5)
     assert len(s) == 9 and abs(s[-1] - 90) < 1e-9 and abs(s[0] - 50) < 1e-9
     assert pg.angle_steps(45, 47, 5) == [47.0]
+
+
+TABLE = [[80, 25.0], [81, 23.1], [82, 20.9], [83, 18.25], [84, 15.5],
+         [85, 12.25], [86, 10.0], [88, 5.25], [90, 3.0]]
+
+
+def test_angle_for_volume():
+    import pytest
+    assert abs(pg.angle_for_volume(TABLE, 25, 4.1) - 82.0) < 1e-6      # 남을 양 20.9
+    a = pg.angle_for_volume(TABLE, 22, 3)                               # 19 남음 → 82~83 사이
+    assert 82 < a < 83
+    assert abs(pg.angle_for_volume(TABLE, 15.5, 10.25) - 88.0) < 1e-6
+    with pytest.raises(ValueError):
+        pg.angle_for_volume(TABLE, 30, 2)        # 28 남겨야 하는데 80° 에서 이미 25
+    with pytest.raises(ValueError):
+        pg.angle_for_volume(TABLE, 10, 8)        # 2 남겨야 하는데 90° 에서도 3

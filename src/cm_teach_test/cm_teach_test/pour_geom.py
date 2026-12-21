@@ -56,3 +56,27 @@ def angle_steps(a_from, a_to, step_deg=5.0):
     """a_from -> a_to 를 step 간격으로 (끝 포함, 시작 제외)."""
     n = max(1, int(math.ceil(abs(a_to - a_from) / step_deg - 1e-9)))
     return [a_from + (a_to - a_from) * i / n for i in range(1, n + 1)]
+
+
+def angle_for_volume(table, have_ml, pour_ml):
+    """따를 양 -> 각도. table = [[각도, 그 각도에서 튜브에 남는 양], ...] (12-21 물 시험).
+
+    기울인 튜브는 그 각도에 맞는 양만 남기고 나머지를 쏟는다 → 남아야 할 양(have - pour)이
+    되는 각도를 표에서 선형으로 찾는다. 표 밖이면 ValueError.
+    """
+    pts = sorted((float(a), float(v)) for a, v in table)
+    target = float(have_ml) - float(pour_ml)
+    if pour_ml <= 0:
+        raise ValueError('따를 양은 0보다 커야 해요')
+    hi_v, lo_v = pts[0][1], pts[-1][1]
+    if target > hi_v:
+        raise ValueError(f'튜브 {have_ml:g}mL 에서 {pour_ml:g}mL 는 너무 적어요. '
+                         f'{pts[0][0]:g}° 에서 이미 {have_ml - hi_v:g}mL 가 나와요 '
+                         f'(튜브를 {hi_v + pour_ml:g}mL 이하로 채우세요)')
+    if target < lo_v:
+        raise ValueError(f'튜브 {have_ml:g}mL 에서 {pour_ml:g}mL 는 못 따라요. '
+                         f'{pts[-1][0]:g}° 에서도 {lo_v:g}mL 는 남아요')
+    for (a0, v0), (a1, v1) in zip(pts, pts[1:]):
+        if v1 <= target <= v0:
+            return a0 + (a1 - a0) * (v0 - target) / (v0 - v1) if v0 != v1 else a0
+    raise ValueError('표가 각도에 따라 줄어들지 않아요 (pour_table 확인)')
