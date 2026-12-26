@@ -26,6 +26,7 @@ setup(
             'record_points = cm_teach_test.record_points:main',
             'funnel_pick = cm_teach_test.funnel_pick:main',
             'pour_test = cm_teach_test.pour_test:main',
+            'cycle = cm_teach_test.cycle:main',
         ],
     },
 )

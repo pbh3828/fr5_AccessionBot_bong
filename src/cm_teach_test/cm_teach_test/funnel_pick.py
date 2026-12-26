@@ -3,6 +3,8 @@
     ros2 run cm_teach_test funnel_pick --ros-args -p mode:=teach   # 기준 마커 위치 저장
     ros2 run cm_teach_test funnel_pick --ros-args -p mode:=check   # 보고 계산만 (잡지 않음)
     ros2 run cm_teach_test funnel_pick                             # 실제로 잡아서 꽂기 (mode:=run)
+    ros2 run cm_teach_test funnel_pick --ros-args -p mode:=teach_mix  # MIX 에 꽂힌 상태의 마커 기준 저장
+    ros2 run cm_teach_test funnel_pick --ros-args -p mode:=return     # MIX 에서 빼서 원래 꽂이에
 
 순서 (run):
   그리퍼 열기 → MoveJ CM_FUNNEL_LOOK → 마커 15장 → 잡는 점 계산
@@ -12,7 +14,15 @@
   action: stir 이면 PLACE_DOWN 에서 놓지 않고 위아래로 젓은 뒤 (stir.count, stroke_mm, speed_pct)
   → PLACE_ABOVE → MoveJ 들기 자리 → MoveL 잡았던 점 → 열기 → 접근점 (원래 꽂이에 돌려놓기)
 
-파라미터: mode(teach|check|run), points_file, speed(최대 30), step(true면 단계마다 Enter),
+return (12-26):
+  (CM_FUNNEL_MIX_LOOK 점과 vision.reference_mix 가 있으면) MoveJ MIX_LOOK → 마커 15장 → PLACE_DOWN 보정
+  그리퍼 열기 → MoveJ PLACE_ABOVE → MoveL 잡을 점 위 → MoveL 잡을 점 → 잡기 → MoveL PLACE_ABOVE
+  → MoveL 꽂이 위(찍은 GRASP + lift_mm) → MoveL 찍은 GRASP → 열기 → MoveL 꽂이 위(+pre_mm)
+  꽂이 자리는 기준 마커 때 찍은 CM_FUNNEL_GRASP 그대로 (돌려놓으면 늘 기준 방향).
+
+teach_mix: 로봇이 놓은 그대로(밀리지 않은) 상태에서 MIX_LOOK 으로 가서 마커를 reference_mix 로 저장.
+
+파라미터: mode(teach|check|run|teach_mix|return), points_file, speed(최대 30), step(true면 단계마다 Enter),
          grip_settle_s(1.5), save_dir(data/look), show(true면 카메라 창),
          confirm_grasp(true면 잡은 뒤 한 번 멈춤)
 
@@ -79,6 +89,145 @@ def measure(io, cam, data, save_dir):
     return m, res
 
 
+def open_cam():
+    from cm_teach_test import rs_marker
+    try:
+        return rs_marker.D435()
+    except ImportError:
+        raise Stop('pyrealsense2가 없어요: pip3 install --user pyrealsense2')
+    except RuntimeError as e:
+        raise Stop(f'D435를 열 수 없어요: {e} (funnel_check·aruco_view·realsense 노드를 끄세요)')
+
+
+def run_return(node, P, data, pf, speed, holder_grasp, path, mode='return'):
+    """MIX 에 꽂힌 물체를 다시 잡아 원래 꽂이(찍은 GRASP 자리)에 돌려놓는다.
+    MIX_LOOK 점과 reference_mix 가 있으면 카메라로 MIX 위 마커를 보고 잡는 점을 보정한다."""
+    above = need_point(data, f'{pf}_PLACE_ABOVE', joints=True)
+    down = need_point(data, f'{pf}_PLACE_DOWN')
+    gpct = grasp_pct(data)
+    v = data['vision']
+    mix_look = (data.get('points') or {}).get(f'{pf}_MIX_LOOK') or {}
+    if mode == 'teach_mix' or v.get('reference_mix'):
+        if mix_look.get('joints_deg') is None:
+            raise Stop(f'{pf}_MIX_LOOK 점이 없어요. MIX 에 꽂힌 마커가 카메라에 보이는 자세를 웹앱으로 찍어 주세요')
+    use_cam = mode == 'teach_mix' or (mix_look.get('joints_deg') is not None and v.get('reference_mix'))
+    lift = g.offset_z(holder_grasp, float(data.get('lift_mm', 120)))
+    pre = g.offset_z(holder_grasp, float(data.get('pre_mm', 60)))
+    max_lin = float(data.get('max_linear_mm', 250))
+    d = math.dist(above['tcp'][:3], lift[:3])
+    if d > max_lin:
+        raise Stop(f'PLACE_ABOVE → 꽂이 위 직선 {d:.0f}mm 가 너무 길어요 (max_linear_mm {max_lin:.0f})')
+    print(f'모드: {mode}   속도 {speed}%   카메라 {"씀" if use_cam else "안 씀 (MIX_LOOK·reference_mix 없음)"}')
+    print(f'  MIX 에서 잡는 점 {fmt(down["tcp"])}')
+    print(f'  꽂이 위          {fmt(lift)}   (PLACE_ABOVE 에서 직선 {d:.0f}mm)')
+    print(f'  꽂이에 놓는 점   {fmt(holder_grasp)}')
+    io = c.CmdIO(node)
+    if not io.wait_ready(5.0):
+        raise Stop('cmd_server가 없어요 (ros2 run fairino_hardware_v3_9_7 ros2_cmd_server)')
+    cam = open_cam() if use_cam else None
+    try:
+        def seq(cam_used):
+            io.call_ok(c.act_gripper())
+            io.call_ok(c.jnt_point(1, above['joints_deg']))
+            if use_cam:
+                io.call_ok(c.jnt_point(2, mix_look['joints_deg']))
+            print(f'\n{pf} 가 MIX 에 꽂혀 있는지, 꽂이 자리가 비었는지, E-STOP 에 손이 닿는지 확인하세요.')
+            if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
+                raise Stop('취소했어요')
+
+            def step(desc):
+                if P('step'):
+                    if input(f'  → {desc}. Enter = 진행, q = 끝: ').strip().lower() == 'q':
+                        raise Stop('끝냈어요 (그리퍼 상태 그대로)')
+                else:
+                    print(f'  → {desc}')
+
+            def move(cmd, desc, tcp=None, joints=None):
+                step(desc)
+                io.call_ok(cmd)
+                io.wait_arrive(tcp=tcp, joints=joints)
+
+            def grip(pct, desc):
+                step(desc)
+                io.call_ok(c.move_gripper(pct))
+                time.sleep(P('grip_settle_s'))
+
+            grab = list(down['tcp'])
+            if use_cam:
+                move(c.movej(2, speed), f'MoveJ → {pf}_MIX_LOOK', joints=mix_look['joints_deg'])
+                time.sleep(0.5)
+                m, _ = measure(io, cam_used, data, P('save_dir'))
+                if mode == 'teach_mix':
+                    data['vision']['reference_mix'] = {
+                        'x': round(m[0], 2), 'y': round(m[1], 2), 'z': round(m[2], 2), 'yaw_deg': round(m[3], 2),
+                        'at': datetime.datetime.now().isoformat(timespec='seconds')}
+                    teach_file.save(path, data)
+                    print('MIX 기준 마커 위치를 저장했어요. 이제 mode:=return 으로 빼면 카메라로 보정해요.')
+                    return
+                r = v['reference_mix']
+                r = (r['x'], r['y'], r['z'], r['yaw_deg'])
+                dxy = math.hypot(m[0] - r[0], m[1] - r[1])
+                dyaw = g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
+                dz = m[2] - r[2]
+                print(f'  MIX 기준과 차이: 이동 {dxy:.1f} mm, 회전 {dyaw:+.1f}°, 높이 {dz:+.1f} mm')
+                if dxy > 10 or abs(dyaw) > 20 or abs(dz) > 5:
+                    raise Stop('깔때기가 MIX 에서 너무 많이 밀렸어요 (허용 10mm, 20°, 높이 5mm). 손으로 바로 놓아 주세요')
+                grab = g.correct_pose(down['tcp'], r, (m[0], m[1], m[2], r[3] + dyaw))
+                print(f'  잡을 점 (찍은 값) {fmt(down["tcp"])}')
+                print(f'  잡을 점 (보정)    {fmt(grab)}')
+            grab_up = list(grab)
+            grab_up[2] = above['tcp'][2]
+            for pid, p in ((1, above['tcp']), (2, grab), (3, lift), (4, holder_grasp), (5, pre), (6, grab_up)):
+                io.call_ok(c.cart_point(pid, p))
+
+            grip(100, '그리퍼 열기')
+            move(c.movej(1, speed), f'MoveJ → {pf}_PLACE_ABOVE', joints=above['joints_deg'])
+            move(c.movel(6, speed), 'MoveL → 잡을 점 위', tcp=grab_up)
+            move(c.movel(2, speed), 'MoveL → 잡을 점 (막대 높이)', tcp=grab)
+            grip(gpct, f'잡기 ({gpct}%)')
+            if P('confirm_grasp') and \
+                    input('  제대로 잡았나요? Enter = 계속, q = 끝: ').strip().lower() == 'q':
+                raise Stop('끝냈어요 (그리퍼는 잡은 채로 있어요)')
+            move(c.movel(6, speed), 'MoveL → 위로 빼기', tcp=grab_up)
+            move(c.movel(3, speed), 'MoveL → 꽂이 위', tcp=lift)
+            move(c.movel(4, speed), 'MoveL → 꽂이에 내리기', tcp=holder_grasp)
+            grip(100, '그리퍼 열기')
+            move(c.movel(5, speed), 'MoveL → 꽂이 위 (빠지기)', tcp=pre)
+            print('원래 꽂이에 돌려놓았어요.')
+
+        if cam is not None and P('show'):
+            proxy = live_view.CamProxy(cam)
+            viewer = live_view.Viewer(cam, int(v['marker_id']), float(v['marker_size_mm']))
+            box = {}
+
+            def worker():
+                try:
+                    seq(proxy)
+                except BaseException as e:  # noqa: BLE001 메인 스레드에서 다시 던진다
+                    box['err'] = e
+
+            th = threading.Thread(target=worker, daemon=True)
+            th.start()
+            try:
+                while th.is_alive():
+                    viewer.tick(proxy)
+                t_end = time.time() + 3.0
+                while time.time() < t_end:
+                    viewer.tick(proxy)
+            finally:
+                viewer.close()
+            if 'err' in box:
+                raise box['err']
+        else:
+            seq(cam)
+    except (KeyboardInterrupt, c.CommandError):
+        io.stop()
+        raise
+    finally:
+        if cam is not None:
+            cam.close()
+
+
 def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('funnel_pick')
@@ -97,8 +246,8 @@ def main(args=None):
     io = cam = None
     code = 0
     try:
-        if mode not in ('teach', 'check', 'run'):
-            raise Stop(f'mode 는 teach, check, run 중 하나: {mode}')
+        if mode not in ('teach', 'check', 'run', 'teach_mix', 'return'):
+            raise Stop(f'mode 는 teach, check, run, teach_mix, return 중 하나: {mode}')
         data = teach_file.load(path)
         speed = float(P('speed') or data.get('speed_pct', 10))
         if not 0 < speed <= MAX_SPEED:
@@ -111,6 +260,9 @@ def main(args=None):
             above = need_point(data, f'{pf}_PLACE_ABOVE', joints=True)
             down = need_point(data, f'{pf}_PLACE_DOWN')
             gpct = grasp_pct(data)
+        if mode in ('return', 'teach_mix'):
+            run_return(node, P, data, pf, speed, taught_grasp, path, mode)
+            return
         ref = v.get('reference')
         if mode != 'teach' and not ref:
             raise Stop('기준 마커 위치가 없어요. 먼저 mode:=teach 를 실행하세요')

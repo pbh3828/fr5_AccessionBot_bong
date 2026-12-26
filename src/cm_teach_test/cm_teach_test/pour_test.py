@@ -4,6 +4,11 @@
     ros2 run cm_teach_test pour_test --ros-args -p angle:=90 -p wait:=4       # 한 단계씩 (Enter)
     ros2 run cm_teach_test pour_test --ros-args -p angle:=90 -p wait:=4 -p step:=false
     ros2 run cm_teach_test pour_test --ros-args -p ml:=3 -p have:=22 -p step:=false  # 양으로 (각도 자동)
+    ros2 run cm_teach_test pour_test --ros-args -p src:=B -p ml:=4 -p have:=25       # 파랑 튜브에서
+
+src: 어느 튜브를 집을지. W 물(기본) · R 빨강 · B 파랑 · Y 노랑.
+     yaml 의 sources 에 점 이름 앞부분이 있다 (W → CM_PICK_SAFE/PRE/GRASP/LIFT, R → CM_R_SAFE ...).
+     아래 순서의 CM_PICK_* 는 고른 튜브의 점으로 바뀐다.
 
 순서:
   열기 → MoveJ CM_PICK_SAFE → MoveL CM_PICK_PRE → MoveL CM_PICK_GRASP → 잡기
@@ -33,8 +38,8 @@ from cm_teach_test import teach_file
 DEFAULT_FILE = 'src/cm_teach_test/config/pour_points.yaml'
 MAX_SPEED = 30.0
 ID_UP, ID_START, ID_TILT0 = 6, 7, 8      # CART 번호 (1~5 는 고정 점)
-NEED = ('CM_PICK_SAFE', 'CM_PICK_PRE', 'CM_PICK_GRASP', 'CM_PICK_LIFT',
-        'CM3_POUR_LIFT', 'CM3_POUR_TILT')
+KINDS = ('SAFE', 'PRE', 'GRASP', 'LIFT')
+DEFAULT_SOURCES = {'W': {'points': 'CM_PICK', 'name': '물'}}
 
 
 class Stop(Exception):
@@ -46,13 +51,23 @@ def fmt(p):
         ', '.join(f'{v:.1f}' for v in p[3:]) + ')'
 
 
-def plan(data, angle):
+def pick_names(data, src):
+    """src(W/R/B/Y) -> ({'SAFE': 'CM_R_SAFE', ...}, 이름)."""
+    sources = data.get('sources') or DEFAULT_SOURCES
+    s = sources.get(str(src).upper())
+    if not s:
+        raise Stop(f'src {src!r} 가 yaml 의 sources 에 없어요 (가능: {", ".join(sources)})')
+    return {k: f'{s["points"]}_{k}' for k in KINDS}, s.get('name', src)
+
+
+def plan(data, angle, src='W'):
     """실행에 쓸 자세들을 계산한다 (로봇 없이). -> dict"""
     pts = data['points']
-    for n in NEED:
+    N, _ = pick_names(data, src)
+    for n in list(N.values()) + ['CM3_POUR_LIFT', 'CM3_POUR_TILT']:
         p = pts.get(n) or {}
         if p.get('tcp') is None or p.get('joints_deg') is None:
-            raise Stop(f'{n} 점이 없어요 (yaml 의 points)')
+            raise Stop(f'{n} 점이 없어요 (yaml 의 points). record_points 로 찍으세요')
     pr = data.get('pour') or {}
     grip_mm = float(pr.get('grip_mm', 148))
     mouth_mm = float(pr.get('mouth_mm', 20))
@@ -62,7 +77,7 @@ def plan(data, angle):
     up_mm = float(pr.get('approach_mm', 50))
     if not a0 < angle <= amax:
         raise Stop(f'angle {angle}° 는 안 돼요 ({a0} < angle <= {amax})')
-    up = pg.tube_up_in_tool(pts['CM_PICK_GRASP']['tcp'])
+    up = pg.tube_up_in_tool(pts[N['GRASP']]['tcp'])
     tilt = pts['CM3_POUR_TILT']['tcp']
     start = pg.pour_pose(tilt, up, a0, grip_mm, mouth_mm)
     start_up = list(start)
@@ -75,7 +90,7 @@ def plan(data, angle):
         d = math.dist(a[:3], b[:3])
         if d > data.get('max_linear_mm', 250):
             raise Stop(f'{name} 직선 {d:.0f}mm 가 너무 길어요')
-    return dict(up=up, start=start, start_up=start_up, angles=angles, poses=poses,
+    return dict(N=N, up=up, start=start, start_up=start_up, angles=angles, poses=poses,
                 mouth=mouth, a0=a0, lift_angle=pg.tube_angle_deg(lift_tcp, up))
 
 
@@ -83,7 +98,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('pour_test')
     for k, v in (('angle', 90.0), ('ml', 0.0), ('have', 0.0), ('wait', 3.0), ('speed', 0.0), ('tilt_speed', 0.0),
-                 ('step', True), ('dry_run', False), ('points_file', ''),
+                 ('step', True), ('dry_run', False), ('points_file', ''), ('src', 'W'),
                  ('grip_settle_s', 1.5), ('drip_s', 1.0)):
         # angle:=90 처럼 정수로 줘도 되게 (ROS 는 90 을 INTEGER 로 읽어서 DOUBLE 과 충돌)
         node.declare_parameter(k, v, ParameterDescriptor(dynamic_typing=True))
@@ -120,9 +135,12 @@ def main(args=None):
                 raise Stop(f'{name} {v}% 는 안 돼요 (0 < v <= {MAX_SPEED})')
         if not 0 <= wait <= 30:
             raise Stop('wait 는 0~30초')
-        pl = plan(data, angle)
+        src = str(P('src')).upper()
+        pl = plan(data, angle, src)
+        N, src_name = pick_names(data, src)
         grasp_pct = (data.get('gripper') or {}).get('grasp', 65)
 
+        print(f'집을 튜브: {src} {src_name} ({N["GRASP"]})')
         print(f'파일: {path}\n이동 {speed}%  기울이기 {tspeed}%  목표 {angle:g}°  기다리기 {wait:g}초')
         print(f'  입구(따르는 자리) x {pl["mouth"][0]:.1f}  y {pl["mouth"][1]:.1f}  z {pl["mouth"][2]:.1f}')
         print(f'  CM3_POUR_LIFT 튜브 각도 {pl["lift_angle"]:.1f}° (0 이면 똑바로 섬)')
@@ -141,11 +159,11 @@ def main(args=None):
         #   JNT 1 PICK_SAFE, 2 PICK_LIFT, 3 POUR_LIFT
         #   CART 1 PICK_PRE, 2 GRASP, 3 PICK_LIFT, 4 POUR_LIFT, 5 PICK_SAFE, 6 시작점 위, 7 시작점, 8~ 기울이기
         io.call_ok(c.act_gripper())
-        io.call_ok(c.jnt_point(1, pts['CM_PICK_SAFE']['joints_deg']))
-        io.call_ok(c.jnt_point(2, pts['CM_PICK_LIFT']['joints_deg']))
+        io.call_ok(c.jnt_point(1, pts[N['SAFE']]['joints_deg']))
+        io.call_ok(c.jnt_point(2, pts[N['LIFT']]['joints_deg']))
         io.call_ok(c.jnt_point(3, pts['CM3_POUR_LIFT']['joints_deg']))
-        for pid, n in ((1, 'CM_PICK_PRE'), (2, 'CM_PICK_GRASP'), (3, 'CM_PICK_LIFT'),
-                       (4, 'CM3_POUR_LIFT'), (5, 'CM_PICK_SAFE')):
+        for pid, n in ((1, N['PRE']), (2, N['GRASP']), (3, N['LIFT']),
+                       (4, 'CM3_POUR_LIFT'), (5, N['SAFE'])):
             io.call_ok(c.cart_point(pid, pts[n]['tcp']))
         io.call_ok(c.cart_point(ID_UP, pl['start_up']))
         io.call_ok(c.cart_point(ID_START, pl['start']))
@@ -154,7 +172,7 @@ def main(args=None):
             io.call_ok(c.cart_point(ID_TILT0 + i, p))
             tilt_ids.append(ID_TILT0 + i)
 
-        print('\n물 튜브가 집는 칸에 있는지, 깔때기가 MIX 에 꽂혔는지, E-STOP 에 손이 닿는지 확인하세요.')
+        print(f'\n{src_name} 튜브가 {N["GRASP"]} 칸에 있는지, 깔때기가 MIX 에 꽂혔는지, E-STOP 에 손이 닿는지 확인하세요.')
         if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
             print('취소했어요.')
             return
@@ -180,11 +198,11 @@ def main(args=None):
 
         # 집기
         grip(100, '그리퍼 열기')
-        move(c.movej(1, speed), 'MoveJ → CM_PICK_SAFE', joints=pts['CM_PICK_SAFE']['joints_deg'])
-        move(c.movel(1, speed), 'MoveL → CM_PICK_PRE', tcp=pts['CM_PICK_PRE']['tcp'])
-        move(c.movel(2, speed), 'MoveL → CM_PICK_GRASP', tcp=pts['CM_PICK_GRASP']['tcp'])
+        move(c.movej(1, speed), f'MoveJ → {N["SAFE"]}', joints=pts[N['SAFE']]['joints_deg'])
+        move(c.movel(1, speed), f'MoveL → {N["PRE"]}', tcp=pts[N['PRE']]['tcp'])
+        move(c.movel(2, speed), f'MoveL → {N["GRASP"]}', tcp=pts[N['GRASP']]['tcp'])
         grip(grasp_pct, f'잡기 ({grasp_pct}%)')
-        move(c.movel(3, speed), 'MoveL → CM_PICK_LIFT', tcp=pts['CM_PICK_LIFT']['tcp'])
+        move(c.movel(3, speed), f'MoveL → {N["LIFT"]}', tcp=pts[N['LIFT']]['tcp'])
         move(c.movej(3, speed), 'MoveJ → CM3_POUR_LIFT (깔때기 위)', joints=pts['CM3_POUR_LIFT']['joints_deg'])
 
         # 따르기
@@ -204,12 +222,12 @@ def main(args=None):
         # 돌려놓기
         move(c.movel(ID_UP, speed), 'MoveL → 시작점 위', tcp=pl['start_up'])
         move(c.movel(4, speed), 'MoveL → CM3_POUR_LIFT', tcp=pts['CM3_POUR_LIFT']['tcp'])
-        move(c.movej(2, speed), 'MoveJ → CM_PICK_LIFT (집는 칸 위)', joints=pts['CM_PICK_LIFT']['joints_deg'])
-        move(c.movel(2, speed), 'MoveL → CM_PICK_GRASP (꽂기)', tcp=pts['CM_PICK_GRASP']['tcp'])
+        move(c.movej(2, speed), f'MoveJ → {N["LIFT"]} (집는 칸 위)', joints=pts[N['LIFT']]['joints_deg'])
+        move(c.movel(2, speed), f'MoveL → {N["GRASP"]} (꽂기)', tcp=pts[N['GRASP']]['tcp'])
         grip(100, '그리퍼 열기')
-        move(c.movel(1, speed), 'MoveL → CM_PICK_PRE', tcp=pts['CM_PICK_PRE']['tcp'])
-        move(c.movel(5, speed), 'MoveL → CM_PICK_SAFE', tcp=pts['CM_PICK_SAFE']['tcp'])
-        print('따르고 튜브를 돌려놓았어요. MIX 무게를 재 보세요.')
+        move(c.movel(1, speed), f'MoveL → {N["PRE"]}', tcp=pts[N['PRE']]['tcp'])
+        move(c.movel(5, speed), f'MoveL → {N["SAFE"]}', tcp=pts[N['SAFE']]['tcp'])
+        print(f'{src_name} 튜브에서 따르고 돌려놓았어요. color_measure 로 수면·색을 보세요.')
         if ml > 0:
             print(f'예상: {ml:g}mL 따름, 튜브에 {have - ml:g}mL 남음')
     except Stop as e:
