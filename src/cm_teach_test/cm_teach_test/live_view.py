@@ -36,8 +36,9 @@ class CamProxy:
 
 
 class Viewer:
-    def __init__(self, cam, marker_id, size_mm):
+    def __init__(self, cam, marker_id, size_mm, circle=None):
         self.cam = cam
+        self.circle = circle               # 색 동그라미 모드 (cap): {diameter_mm, hsv_lo, hsv_hi, ...}
         self.marker_id = marker_id
         self.size_mm = size_mm
         self.detect = rs_marker.make_detector()
@@ -45,7 +46,29 @@ class Viewer:
         self.lines = []                      # 측정 결과 등 화면에 남길 글 (영문·숫자)
         cv2.namedWindow(WIN, cv2.WINDOW_NORMAL)
 
+    def draw_circle(self, img, status):
+        from cm_teach_test import rs_circle
+        out = img.copy()
+        c = self.circle
+        cs = rs_circle.find_circles(img, c['hsv_lo'], c['hsv_hi'], int(c.get('min_px', 25)),
+                                    int(c.get('max_px', 400)), float(c.get('min_round', 0.7)))
+        for k, (u, v, d, rnd) in enumerate(cs):
+            col = GREEN if k == 0 else GRAY
+            cv2.circle(out, (int(u), int(v)), int(d / 2), col, 3 if k == 0 else 1, cv2.LINE_AA)
+            if k == 0:
+                z = self.cam.K[0, 0] * float(c['diameter_mm']) / d
+                put(out, f'{d:.0f}px  {z:.0f}mm  round {rnd:.2f}', (int(u - d / 2), int(v - d / 2) - 10), 0.6, GREEN)
+        put(out, f'CIRCLE {c["diameter_mm"]}mm: ' + ('OK' if cs else 'NOT FOUND'), (10, 36), 0.9,
+            GREEN if cs else (0, 0, 255))
+        put(out, status, (10, 68), 0.7)
+        for k, ln in enumerate(self.lines):
+            put(out, ln, (10, 100 + 28 * k), 0.6)
+        cv2.imshow(WIN, out)
+        cv2.waitKey(1)
+
     def draw(self, img, status):
+        if self.circle:
+            return self.draw_circle(img, status)
         out = img.copy()
         corners, ids, _ = self.detect(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY))
         found = False

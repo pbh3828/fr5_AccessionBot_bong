@@ -12,8 +12,15 @@
   python3 src/tools/color_model.py mix  --target 101,134,103
   python3 src/tools/color_model.py pred --ml R=4,Y=4
   python3 src/tools/color_model.py palette
+  python3 src/tools/color_model.py mix --target 101,134,103 --json --scale 0.85   # 로봇용 (처음엔 조금 적게)
+  python3 src/tools/color_model.py fix --target 101,134,103 --measured-a 0.10,0.02,0.09 --now R=0,B=3.5,Y=3.5 --json
+  python3 src/tools/color_model.py tubes                     # 튜브 남은 양 보기
+  python3 src/tools/color_model.py tubes --set R=25,B=25,Y=25,W=25   # 새로 채웠을 때
+
+로봇 붓기 제약: 색마다 0 이거나 min-ml(기본 2mL) 이상 (그보다 적게는 정확히 못 따름).
+fix: 잰 흡광도와 목표의 차이만큼 더 부을 양 (이미 넣은 건 못 뺌 → 더하기만).
 """
-import argparse, csv, itertools, json, math, re, sys
+import argparse, csv, itertools, json, math, os, re, sys
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +28,7 @@ import numpy as np
 DYES = ['R', 'B', 'Y']          # 빨강, 파랑, 노랑
 CH = ['R', 'G', 'B']
 DEFAULT_MODEL = 'data/color/color_model.json'
+DEFAULT_TUBES = 'data/color/tubes.json'
 
 
 def parse_label(label):
@@ -85,18 +93,56 @@ def predict(K, ml, base_ml):
     return fractions(ml, base_ml) @ K
 
 
-def solve_ml(K, A_target, base_ml, max_total, step):
-    """목표 흡광도 → 각 색소 mL.  step 단위로 전부 찾아 가장 가까운 것."""
+def _ok(v, lo, min_ml):
+    """로봇이 따를 수 있는 양: 이미 있는 양(lo) 그대로이거나, 더하는 양이 min_ml 이상."""
+    return abs(v - lo) < 1e-9 or v - lo >= min_ml - 1e-9
+
+
+def solve_ml(K, A_target, base_ml, max_total, step, min_ml=0.0, now=None, A_now_pred=None, dA=None):
+    """목표 흡광도 → 각 색소 mL.  step 단위로 전부 찾아 가장 가까운 것.
+    now: 이미 넣은 양 (이보다 적게는 못 함).  dA 를 주면 'A_pred(new) - A_now_pred ≈ dA' 로 맞춘다 (보정)."""
+    now = now or {d: 0.0 for d in DYES}
     best = None
     n = int(round(max_total / step))
     for a in range(n + 1):
         for b in range(n + 1 - a):
             for c in range(n + 1 - a - b):
                 ml = {'R': a * step, 'B': b * step, 'Y': c * step}
-                err = float(np.sum((predict(K, ml, base_ml) - A_target) ** 2))
-                if best is None or err < best[0]:
+                if any(ml[d] < now.get(d, 0) - 1e-9 or not _ok(ml[d], now.get(d, 0), min_ml) for d in DYES):
+                    continue
+                P = predict(K, ml, base_ml)
+                diff = (P - A_now_pred - dA) if dA is not None else (P - A_target)
+                err = float(np.sum(diff ** 2))
+                if best is None or err < best[0] - 1e-12:
                     best = (err, ml)
     return best[1], math.sqrt(best[0] / 3)
+
+
+def scale_recipe(ml, scale, step, min_ml):
+    """처음 붓는 양을 조금 줄인다 (보정은 더하기만 되니까). 0 이 아닌 색은 min_ml 아래로 안 내린다."""
+    out = {}
+    for d, v in ml.items():
+        if v <= 0:
+            out[d] = 0.0
+        else:
+            out[d] = max(min_ml, math.floor(v * scale / step + 1e-9) * step)
+    return out
+
+
+def parse_ml(text):
+    return {k.strip().upper(): float(v) for k, v in (p.split('=') for p in text.split(',') if p.strip())}
+
+
+def load_tubes(path):
+    try:
+        return json.load(open(path))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_tubes(path, t):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    json.dump(t, open(path, 'w'), indent=1)
 
 
 def a_to_rgb(A, blank):
@@ -110,7 +156,7 @@ def rgb_to_a(rgb, blank):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['fit', 'mix', 'pred', 'palette'])
+    ap.add_argument('cmd', choices=['fit', 'mix', 'pred', 'palette', 'fix', 'tubes'])
     ap.add_argument('csv', nargs='?')
     ap.add_argument('--model', default=DEFAULT_MODEL)
     ap.add_argument('--base', type=float, default=20.0, help='처음 물 mL')
@@ -119,7 +165,28 @@ def main():
     ap.add_argument('--ml', help='예측할 조합, 예: R=4,Y=4')
     ap.add_argument('--max-total', type=float, default=10.0, help='색소 합계 최대 mL')
     ap.add_argument('--step', type=float, default=0.5, help='mL 단위')
+    ap.add_argument('--min-ml', type=float, default=0.0, help='0 이 아니면 이 양 이상만 (로봇은 2)')
+    ap.add_argument('--scale', type=float, default=1.0, help='처음 붓는 양 비율 (예 0.85)')
+    ap.add_argument('--json', action='store_true', help='결과를 JSON 한 줄로 (로봇 프로그램용)')
+    ap.add_argument('--measured-a', help='fix: 잰 흡광도 A_R,A_G,A_B')
+    ap.add_argument('--now', help='fix: 이미 넣은 양, 예: R=0,B=3.5,Y=3.5')
+    ap.add_argument('--tol', type=float, default=0.02, help='fix: 이 오차(A) 안이면 더 안 부음')
+    ap.add_argument('--tubes', default=DEFAULT_TUBES)
+    ap.add_argument('--set', help='tubes: 남은 양 정하기, 예: R=25,B=25,Y=25,W=25')
+    ap.add_argument('--use', help='tubes: 따른 만큼 빼기, 예: B=4')
     a = ap.parse_args()
+
+    if a.cmd == 'tubes':
+        t = load_tubes(a.tubes)
+        if a.set:
+            t.update(parse_ml(a.set))
+        if a.use:
+            for k, v in parse_ml(a.use).items():
+                t[k] = round(t.get(k, 0.0) - v, 2)
+        if a.set or a.use:
+            save_tubes(a.tubes, t)
+        print(json.dumps(t) if a.json else '튜브 남은 양(mL): ' + (', '.join(f'{k} {v:g}' for k, v in t.items()) or '없음 (--set 으로 정하세요)'))
+        return
 
     if a.cmd == 'fit':
         if not a.csv:
@@ -153,15 +220,43 @@ def main():
         A_ = predict(K, ml, base)
         rgb = a_to_rgb(A_, blank)
         print(f'예측 A {np.round(A_, 3)}  → 카메라 RGB 약 {np.round(rgb).astype(int)}')
+    elif a.cmd == 'fix':
+        tgt = [float(v) for v in a.target.split(',')]
+        A_t = rgb_to_a(tgt, blank)
+        A_m = np.array([float(v) for v in a.measured_a.split(',')])
+        now = {d: 0.0 for d in DYES}
+        now.update(parse_ml(a.now or ''))
+        err_now = float(np.sqrt(np.mean((A_m - A_t) ** 2)))
+        P_now = predict(K, now, base)
+        if err_now <= a.tol:
+            new, rms = dict(now), err_now
+        else:
+            new, rms = solve_ml(K, A_t, base, a.max_total, a.step, a.min_ml, now, P_now, A_t - A_m)
+        add = {d: round(new[d] - now[d], 2) for d in DYES}
+        res = {'error_now': round(err_now, 4), 'error_after': round(rms, 4), 'add_ml': add,
+               'need': any(v > 0 for v in add.values())}
+        if a.json:
+            print(json.dumps(res))
+        else:
+            print(f'지금 오차(A) {err_now:.3f}  (허용 {a.tol})')
+            print('더 부을 양: ' + (', '.join(f'{d} {v:g}mL' for d, v in add.items() if v > 0) or '없음'))
+            print(f'부은 뒤 예상 오차(A) {rms:.3f}')
     elif a.cmd == 'mix':
         tgt = [float(v) for v in a.target.split(',')]
         A_t = rgb_to_a(tgt, blank)
-        ml, rms = solve_ml(K, A_t, base, a.max_total, a.step)
+        full, rms = solve_ml(K, A_t, base, a.max_total, a.step, a.min_ml)
+        ml = scale_recipe(full, a.scale, a.step, a.min_ml) if a.scale != 1.0 else full
         A_p = predict(K, ml, base)
+        if a.json:
+            print(json.dumps({'target_rgb': tgt, 'full_ml': full, 'ml': ml, 'error': round(rms, 4),
+                              'pred_rgb': [round(float(v), 1) for v in a_to_rgb(A_p, blank)]}))
+            return
         print(f'목표 RGB {tgt}  → A {np.round(A_t, 3)}')
         print(f'레시피: 물 {base:g}mL + 빨강 {ml["R"]:g} + 파랑 {ml["B"]:g} + 노랑 {ml["Y"]:g} mL'
               f'  (합계 {base + sum(ml.values()):g}mL)')
         print(f'예상 RGB {np.round(a_to_rgb(A_p, blank)).astype(int)}   오차(A) {rms:.3f}')
+        if a.scale != 1.0:
+            print(f'(전부 부으면: 빨강 {full["R"]:g} + 파랑 {full["B"]:g} + 노랑 {full["Y"]:g} mL, 처음엔 {a.scale:g}배)')
     elif a.cmd == 'palette':
         print('만들 수 있는 색 예시 (2mL 단위)')
         for r, b, y in itertools.product([0, 2, 4, 6], repeat=3):

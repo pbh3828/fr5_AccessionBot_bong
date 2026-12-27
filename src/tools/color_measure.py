@@ -10,6 +10,10 @@
     python3 src/tools/color_measure.py --exposure 150  # 노출 직접 (자동 노출·화이트밸런스는 끔)
     python3 src/tools/color_measure.py --res 1920x1080 --box 30   # 멀리(30cm)서 볼 때
     python3 src/tools/color_measure.py --image a.png   # 사진으로 확인
+    python3 src/tools/color_measure.py --once-blank    # 창 없이: 지금 튜브를 기준(물)으로 저장하고 끝 (로봇용)
+    python3 src/tools/color_measure.py --once B4       # 창 없이: 한 번 재서 CSV 저장, 'RESULT {json}' 출력하고 끝
+      (--once 는 저장된 기준 data/color/blank.json 의 카메라 번호·해상도·노출을 그대로 쓴다.
+       화면 창(color_measure)이 켜져 있으면 카메라를 못 열어요 → 끄고 실행)
 
 키:
   더블클릭    네모를 그 자리로 옮기기 (그냥 클릭은 창 선택만)
@@ -20,7 +24,7 @@
   l           수면 높이 보정: 지금 양(mL)을 입력 (눈금 보고 10·20·30mL 등 2개 이상)
   q           끝
 저장: data/color/measure_YYYYMMDD.csv, 수면 보정 data/color/level_cal.json,
-      네모 위치 data/color/box.json (다시 켜도 같은 자리)
+      네모 위치 data/color/box.json (다시 켜도 같은 자리), 기준(b) data/color/blank.json
 
 수면 높이: 네모 가운데 세로줄을 위로 훑어서, 색이 있는(R·G·B 차이가 큰) 줄이 끝나는 곳을
 수면으로 본다. 랙 판처럼 중간에 끊긴 곳(gap_px 이하)은 건너뛴다. 색소가 든 액체만 된다.
@@ -126,6 +130,21 @@ def save_box(path, st):
         json.dump({'cx': st['cx'], 'cy': st['cy'], 'half': st['half']}, f)
 
 
+def save_blank(path, blank_bgr, exposure, cam, res):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump({'bgr': [round(float(v), 2) for v in blank_bgr], 'exposure': exposure, 'cam': cam, 'res': res,
+                   'at': time.strftime('%Y-%m-%d %H:%M:%S')}, f)
+
+
+def load_blank(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
 def level_to_ml(pts, y):
     """보정점 2개 이상이면 직선으로 y -> mL."""
     if y is None or len(pts) < 2:
@@ -229,17 +248,79 @@ def save_row(path, label, med, std, sat, blank, exposure, half, level=None, leve
     return a, path
 
 
+def run_once(args):
+    """창 없이 한 번: 기준 저장(--once-blank) 또는 재서 CSV 저장(--once LABEL). 'RESULT {json}' 을 찍는다."""
+    bl = load_blank(args.blankfile)
+    if args.once and bl is None:
+        print('RESULT ' + json.dumps({'ok': False, 'error': f'기준이 없어요 ({args.blankfile}). 물 튜브로 b 또는 --once-blank'}, ensure_ascii=False))
+        raise SystemExit(2)
+    cam_i = args.cam if args.cam is not None else (bl or {}).get('cam', 0)
+    res = args.res or (bl or {}).get('res') or '1280x720'
+    expo = args.exposure if args.exposure is not None else (bl or {}).get('exposure', 150)
+    w, h = (int(v) for v in str(res).lower().split('x'))
+    box = load_box(args.boxfile)
+    if box is None:
+        print('RESULT ' + json.dumps({'ok': False, 'error': f'네모 위치가 없어요 ({args.boxfile}). 화면에서 더블클릭으로 정하세요'}, ensure_ascii=False))
+        raise SystemExit(2)
+    st = dict(cx=box[0], cy=box[1], half=box[2])
+    cam = Cam(cam_i, expo, w, h)
+    try:
+        t_end = time.time() + max(0.0, args.wait)
+        while time.time() < t_end:
+            cam.read()
+        meds, stds, sats, last = [], [], [], None
+        for _ in range(max(1, args.frames)):
+            f = cam.read()
+            if f is None:
+                continue
+            med, std, sat = roi_stats(f, st['cx'], st['cy'], st['half'])
+            meds.append(med); stds.append(std); sats.append(sat); last = f
+        if not meds:
+            print('RESULT ' + json.dumps({'ok': False, 'error': '영상을 못 읽었어요'}, ensure_ascii=False))
+            raise SystemExit(2)
+        med = np.median(np.array(meds), axis=0)
+        std = np.median(np.array(stds), axis=0)
+        sat = float(np.mean(sats))
+        jit = float(np.std(np.array(meds), axis=0).max())
+        rgb = [round(float(v), 1) for v in med[::-1]]
+        if args.once_blank:
+            save_blank(args.blankfile, med, cam.exposure, cam_i, res)
+            print(f'기준(물) 저장: RGB {rgb}  노출 {cam.exposure:.0f}')
+            print('RESULT ' + json.dumps({'ok': True, 'blank_rgb': rgb, 'jitter': round(jit, 2), 'saturated': sat}, ensure_ascii=False))
+            return
+        blank = np.array(bl['bgr'], float)
+        lv = find_level(last, st['cx'], st['cy'], max(3, st['half'] // 2))
+        ml = level_to_ml(load_cal(args.cal), lv)
+        a, path = save_row(args.out, args.once, med, std, sat, blank, cam.exposure, st['half'], lv, ml)
+        out = {'ok': True, 'label': args.once, 'rgb': rgb, 'A': [round(float(v), 4) for v in a],
+               'blank_rgb': [round(float(v), 1) for v in blank[::-1]], 'level_ml': None if ml is None else round(ml, 1),
+               'jitter': round(jit, 2), 'saturated': sat, 'csv': path}
+        print(f'저장 {args.once}: RGB {rgb}  A {out["A"]}' + ('' if ml is None else f'  양 약 {ml:.1f}mL'))
+        print('RESULT ' + json.dumps(out, ensure_ascii=False))
+    finally:
+        cam.close()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument('--cam', type=int, default=0)
+    ap.add_argument('--cam', type=int, default=None, help='카메라 번호 (기본 0, --once 는 blank.json 값)')
     ap.add_argument('--exposure', type=float, default=None, help='노출 (기본 150, 자동 끔)')
     ap.add_argument('--box', type=int, default=40, help='네모 한 변 px')
-    ap.add_argument('--res', default='1280x720', help='해상도, 예: 1920x1080 (멀리서 볼 때)')
+    ap.add_argument('--res', default=None, help='해상도, 예: 1920x1080 (기본 1280x720, --once 는 blank.json 값)')
     ap.add_argument('--image', help='사진으로 확인')
     ap.add_argument('--out', default=time.strftime('data/color/measure_%Y%m%d.csv'))
     ap.add_argument('--cal', default='data/color/level_cal.json', help='수면 높이 보정 파일')
     ap.add_argument('--boxfile', default='data/color/box.json', help='네모 위치 기억 파일')
+    ap.add_argument('--blankfile', default='data/color/blank.json', help='기준(물) 기억 파일')
+    ap.add_argument('--once', metavar='LABEL', help='창 없이 한 번 재서 저장하고 끝')
+    ap.add_argument('--once-blank', action='store_true', help='창 없이 기준(물)만 저장하고 끝')
+    ap.add_argument('--frames', type=int, default=30, help='--once 에서 평균 낼 장 수')
+    ap.add_argument('--wait', type=float, default=2.0, help='--once 에서 재기 전 기다리는 초 (출렁임)')
     args = ap.parse_args(argv)
+    if args.once or args.once_blank:
+        return run_once(args)
+    args.cam = 0 if args.cam is None else args.cam
+    args.res = args.res or '1280x720'
     hist = deque(maxlen=HIST)
 
     if args.image:
@@ -294,6 +375,7 @@ def main(argv=None):
                 blank = med.copy()
                 blank_ref[0] = blank
                 hist.clear()
+                save_blank(args.blankfile, blank, cam.exposure, args.cam, args.res)
                 print(f'기준(물) 저장: RGB {med[2]:.1f} {med[1]:.1f} {med[0]:.1f}  노출 {cam.exposure:.0f}')
             if k == ord('s'):
                 label = input('이름 (예: W, R2, B4, R2B2): ').strip() or 'sample'

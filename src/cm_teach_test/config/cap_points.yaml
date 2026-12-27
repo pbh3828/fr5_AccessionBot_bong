@@ -1,0 +1,35 @@
+# 초록 튜브 뚜껑(지름 31mm) 비전 pick → MIX 튜브 위에 얹기 (돌려 닫지는 않음). 12-27
+# 실행: ros2 run cm_teach_test funnel_pick --ros-args -p points_file:=src/cm_teach_test/config/cap_points.yaml
+#   -p mode:=teach  (뚜껑을 기준 자리에 두고) → mode:=check → 그냥 실행(run)
+# 점은 웹앱으로 찍어서 아래 points 에 넣는다:
+#   CM_CAP_LOOK        D435 가 뚜껑 놓는 곳을 위에서 내려다보는 자세 (넓게 보이게, 30~40cm 위)
+#   CM_CAP_GRASP       기준 자리 뚜껑을 위에서 잡는 자세 (그리퍼 연 채로 손가락이 뚜껑 양옆)
+#   CM_CAP_PLACE_ABOVE MIX 튜브 바로 위 (뚜껑을 든 채)
+#   CM_CAP_PLACE_DOWN  뚜껑이 튜브 입구에 얹히는 높이
+point_prefix: CM_CAP
+action: place
+speed_pct: 10
+max_linear_mm: 250
+gripper: {open: 100, grasp: 65}   # 31mm. 튜브(약 30mm)가 65%, 젓는 봉 블록(30mm)이 70% → 시험해서 맞추기
+bar_width_mm: null
+pre_mm: 60          # 잡는 점 위 접근 높이
+lift_mm: 80         # 잡고 들어 올리는 높이
+vision:
+  kind: circle       # 마커 대신 색 동그라미
+  circle:
+    diameter_mm: 31
+    hsv_lo: [35, 60, 40]     # OpenCV HSV (H 0~179). 초록. 안 잡히면 aruco 창 대신 check 의 카메라 창 보고 조정
+    hsv_hi: [90, 255, 255]
+    min_px: 25
+    max_px: 400
+    min_round: 0.7
+  frames: 15
+  min_ok: 10
+  max_shift_mm: 150   # 기준 자리에서 이만큼 안이면 어디 있든 집는다 (LOOK 화면 안)
+  max_yaw_deg: 360    # 둥글어서 방향 없음
+  max_dz_mm: 15
+  reference: null     # mode:=teach 로 저장
+hand_eye:
+  translation_mm: [-28.85, -56.37, 110.73]
+  quat_xyzw: [0.497771, -0.499847, 0.497918, 0.504434]
+points: {}

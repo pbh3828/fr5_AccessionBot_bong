@@ -18,7 +18,8 @@ return (12-26):
   (CM_FUNNEL_MIX_LOOK 점과 vision.reference_mix 가 있으면) MoveJ MIX_LOOK → 마커 15장 → PLACE_DOWN 보정
   그리퍼 열기 → MoveJ PLACE_ABOVE → MoveL 잡을 점 위 → MoveL 잡을 점 → 잡기 → MoveL PLACE_ABOVE
   → MoveL 꽂이 위(찍은 GRASP + lift_mm) → MoveL 찍은 GRASP → 열기 → MoveL 꽂이 위(+pre_mm)
-  꽂이 자리는 기준 마커 때 찍은 CM_FUNNEL_GRASP 그대로 (돌려놓으면 늘 기준 방향).
+  꽂이 자리: CM_FUNNEL_RETURN_DOWN 점이 있으면 그 자리, 없으면 찍은 CM_FUNNEL_GRASP (12-27).
+  CM_FUNNEL_RETURN_ABOVE 가 있으면 꽂이 위도 그 점, 없으면 RETURN_DOWN + lift_mm.
 
 teach_mix: 로봇이 놓은 그대로(밀리지 않은) 상태에서 MIX_LOOK 으로 가서 마커를 reference_mix 로 저장.
 
@@ -70,14 +71,30 @@ def fmt(p):
     return f'({p[0]:.1f}, {p[1]:.1f}, {p[2]:.1f} | {p[3]:.1f}, {p[4]:.1f}, {p[5]:.1f})'
 
 
+def is_circle(v):
+    return v.get('kind') == 'circle'
+
+
+def make_viewer(cam, v):
+    return live_view.Viewer(cam, int(v.get('marker_id', -1)), float(v.get('marker_size_mm', 10)),
+                            circle=v.get('circle') if is_circle(v) else None)
+
+
 def measure(io, cam, data, save_dir):
     """지금 자세에서 마커를 보고 -> (planar (x,y,z,yaw), 결과 dict)."""
     v = data['vision']
     he = data['hand_eye']
     from cm_teach_test import rs_marker
     flange = io.tcp_pose()
-    res = rs_marker.look(cam, int(v['marker_id']), float(v['marker_size_mm']),
-                         int(v['frames']), save_dir=save_dir)
+    if is_circle(v):            # 12-27 초록 뚜껑 같은 색 동그라미 (마커 대신)
+        from cm_teach_test import rs_circle
+        c = v['circle']
+        res = rs_circle.look(cam, float(c['diameter_mm']), int(v['frames']), c['hsv_lo'], c['hsv_hi'],
+                             int(c.get('min_px', 25)), int(c.get('max_px', 400)),
+                             float(c.get('min_round', 0.7)), save_dir=save_dir)
+    else:
+        res = rs_marker.look(cam, int(v['marker_id']), float(v['marker_size_mm']),
+                             int(v['frames']), save_dir=save_dir)
     print(f'  마커 인식 {res["n_ok"]}/{res["n_total"]}장, 크기 {res["side_px"]:.0f}px'
           + (f', 사진 {res["image_path"]}' if res['image_path'] else ''))
     if res['n_ok'] < int(v['min_ok']):
@@ -111,8 +128,14 @@ def run_return(node, P, data, pf, speed, holder_grasp, path, mode='return'):
         if mix_look.get('joints_deg') is None:
             raise Stop(f'{pf}_MIX_LOOK 점이 없어요. MIX 에 꽂힌 마커가 카메라에 보이는 자세를 웹앱으로 찍어 주세요')
     use_cam = mode == 'teach_mix' or (mix_look.get('joints_deg') is not None and v.get('reference_mix'))
-    lift = g.offset_z(holder_grasp, float(data.get('lift_mm', 120)))
-    pre = g.offset_z(holder_grasp, float(data.get('pre_mm', 60)))
+    pts = data.get('points') or {}
+    rd = (pts.get(f'{pf}_RETURN_DOWN') or {}).get('tcp')
+    ra = (pts.get(f'{pf}_RETURN_ABOVE') or {}).get('tcp')
+    if rd is not None:
+        holder_grasp = list(rd)
+        print(f'  꽂이 자리: {pf}_RETURN_DOWN (찍은 값)')
+    lift = list(ra) if ra is not None else g.offset_z(holder_grasp, float(data.get('lift_mm', 120)))
+    pre = lift if ra is not None else g.offset_z(holder_grasp, float(data.get('pre_mm', 60)))
     max_lin = float(data.get('max_linear_mm', 250))
     d = math.dist(above['tcp'][:3], lift[:3])
     if d > max_lin:
@@ -167,7 +190,7 @@ def run_return(node, P, data, pf, speed, holder_grasp, path, mode='return'):
                 r = v['reference_mix']
                 r = (r['x'], r['y'], r['z'], r['yaw_deg'])
                 dxy = math.hypot(m[0] - r[0], m[1] - r[1])
-                dyaw = g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
+                dyaw = 0.0 if is_circle(v) else g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
                 dz = m[2] - r[2]
                 print(f'  MIX 기준과 차이: 이동 {dxy:.1f} mm, 회전 {dyaw:+.1f}°, 높이 {dz:+.1f} mm')
                 if dxy > 10 or abs(dyaw) > 20 or abs(dz) > 5:
@@ -197,7 +220,7 @@ def run_return(node, P, data, pf, speed, holder_grasp, path, mode='return'):
 
         if cam is not None and P('show'):
             proxy = live_view.CamProxy(cam)
-            viewer = live_view.Viewer(cam, int(v['marker_id']), float(v['marker_size_mm']))
+            viewer = make_viewer(cam, v)
             box = {}
 
             def worker():
@@ -339,7 +362,7 @@ def main(args=None):
             r = (ref['x'], ref['y'], ref['z'], ref['yaw_deg'])
             dxy = math.hypot(m[0] - r[0], m[1] - r[1])
             # 정사각형 손잡이(symmetry_deg 90)는 90° 돌려 잡아도 같다 → 가장 적게 도는 쪽
-            dyaw = g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
+            dyaw = 0.0 if is_circle(v) else g.fold_deg(m[3] - r[3], float(v.get('symmetry_deg', 0)))
             m = (m[0], m[1], m[2], r[3] + dyaw)
             dz = m[2] - r[2]
             print(f'  기준과 차이: 이동 {dxy:.1f} mm, 회전 {dyaw:+.1f}°, 높이 {dz:+.1f} mm')
@@ -415,7 +438,7 @@ def main(args=None):
 
         if P('show'):
             proxy = live_view.CamProxy(cam)
-            viewer = live_view.Viewer(cam, int(v['marker_id']), float(v['marker_size_mm']))
+            viewer = make_viewer(cam, v)
             box = {}
 
             def worker():

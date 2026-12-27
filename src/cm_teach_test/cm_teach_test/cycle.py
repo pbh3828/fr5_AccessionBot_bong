@@ -1,124 +1,258 @@
-"""cycle - 조색 한 사이클을 이미 있는 동작들로 이어서 돌린다 (각 동작은 따로 ros2 run 으로 실행).
+"""cycle - 조색 한 사이클을 이미 있는 동작들로 이어서 돌린다 (각 동작은 따로 실행).
 
-    ros2 run cm_teach_test cycle                                  # 물 놓기 → 깔때기 올리기 (기본)
-    ros2 run cm_teach_test cycle --ros-args -p steps:=water,funnel,pour,funnel_off,stir \
-        -p pour:="B=4:25,Y=4:25"                                  # 따를 색=mL:지금 튜브 양
-    ros2 run cm_teach_test cycle --ros-args -p dry_run:=true      # 무엇을 돌릴지만 출력
-    ros2 run cm_teach_test cycle --ros-args -p step:=true         # 단계마다 Enter (동작마다 MOVE 도 직접)
+저장소 최상위(~/fr5_AccessionBot_bong/fr5_AccessionBot_bong)에서 실행한다.
 
-동작 (steps 에 쉼표로, 이 순서대로):
-  water      pick_place_test  물 20mL 튜브 → MIX
-  funnel     funnel_pick      큰 깔때기 → MIX 위
-  pour       pour_test        pour 에 적은 색마다 (src, ml, have)
-  funnel_off funnel_pick mode:=return  깔때기 → 원래 꽂이
+    ros2 run cm_teach_test cycle                                   # 물 놓기 → 깔때기 올리기 (기본)
+    ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p steps:=all   # 목표 색으로 한 사이클 통째
+    ros2 run cm_teach_test cycle --ros-args -p steps:=pour -p pour:="B=4"           # 파랑 4mL 만
+    ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p dry_run:=true  # 레시피·순서만 출력
+
+동작 (steps 에 쉼표로, 이 순서대로. all = water,blank,funnel,pour,funnel_off,stir,measure,fix):
+  water      pick_place_test       물 20mL 튜브 → MIX
+  blank      color_measure --once-blank   MIX 물로 기준 잡기 (C922)
+  funnel     funnel_pick           큰 깔때기 → MIX 위
+  pour       pour_test             target 이 있으면 레시피 계산(color_model mix) 후 색마다, 없으면 pour 에 적은 대로
+  funnel_off funnel_pick return    깔때기 → 원래 꽂이
   stir       funnel_pick (stir_points.yaml)  젓고 봉 돌려놓기
+  measure    color_measure --once  색 재기 (CSV 저장)
+  fix        color_model fix       목표와 차이가 크면 모자란 색을 더 붓고 (funnel→pour→funnel_off→stir→measure) 한 번 더
 
-step:=false (기본): 처음에 MOVE 한 번만. 각 동작은 단계 확인 없이 쭉 간다.
-step:=true: 각 동작이 평소처럼 MOVE 를 묻고 단계마다 Enter 를 기다린다.
-하나라도 실패하면 거기서 멈춘다.
-Ctrl+C 는 지금 돌고 있는 동작에 전달되어 로봇을 멈춘다.
+튜브 남은 양: data/color/tubes.json (color_model.py tubes). 따를 때마다 자동으로 줄인다.
+  새로 채웠으면: python3 src/tools/color_model.py tubes --set R=25,B=25,Y=25,W=25
+처음 붓기는 레시피의 scale 배(기본 0.85)만 붓는다. 이미 넣은 색은 못 빼서 보정은 더하기만 한다.
+step:=false (기본): 처음에 MOVE 한 번만. step:=true: 동작마다 MOVE, 단계마다 Enter.
+color_measure 화면 창은 꺼야 한다 (카메라를 같이 못 씀). 하나라도 실패하면 거기서 멈춘다.
 """
+import json
+import os
 import subprocess
 import sys
 
 import rclpy
 
 PKG = 'cm_teach_test'
-ALL = ('water', 'funnel', 'pour', 'funnel_off', 'stir')
+ALL = ('water', 'blank', 'funnel', 'pour', 'funnel_off', 'stir', 'measure', 'fix')
+DYES = ('Y', 'B', 'R')            # 붓는 순서 (옅은 색부터)
+MODEL = 'src/tools/color_model.py'
+MEASURE = 'src/tools/color_measure.py'
+MIN_LEFT = 3.5                     # 따르기 표 끝(90°에서 3mL 남음) + 여유
+MAX_HAVE = 25.0                    # 따르기 표 시작 (80°에서 25mL)
 
 
-def parse_pour(text):
-    """'B=4:25,Y=4:25' -> [('B', 4.0, 25.0), ('Y', 4.0, 25.0)]"""
+class Stop(Exception):
+    pass
+
+
+def parse_ml(text):
+    """'B=4,Y=4' 또는 'B=4:25' -> [('B', 4.0, 25.0 또는 None)]"""
     out = []
     for part in [p.strip() for p in str(text).split(',') if p.strip()]:
         try:
             src, rest = part.split('=')
-            ml, have = rest.split(':')
-            out.append((src.strip().upper(), float(ml), float(have)))
+            ml, have = (rest.split(':') + [None])[:2]
+            out.append((src.strip().upper(), float(ml), None if have is None else float(have)))
         except ValueError:
-            raise ValueError(f'pour 형식이 틀렸어요: {part!r} (예: B=4:25 = 파랑 4mL, 튜브에 25mL)')
-    for src, ml, have in out:
-        if src not in 'WRBY' or not 0 < ml < have:
-            raise ValueError(f'pour {src}={ml}:{have} 가 이상해요 (색 W/R/B/Y, 0 < mL < 튜브 양)')
+            raise Stop(f'pour 형식이 틀렸어요: {part!r} (예: B=4 또는 B=4:25)')
+    for src, ml, _ in out:
+        if src not in 'WRBY' or ml <= 0:
+            raise Stop(f'pour {src}={ml} 가 이상해요 (색 W/R/B/Y, mL > 0)')
     return out
 
 
-def build(steps, pour, speed, step=False):
-    """-> [(설명, 명령 리스트, 표준입력 문자열 또는 None=터미널에서 직접)]"""
-    sp = ['-p', f'speed:={speed:g}'] if speed else []
-    jobs = []
-    for s in steps:
-        if s == 'water':
-            jobs.append(('물 튜브 → MIX', ['ros2', 'run', PKG, 'pick_place_test', '--ros-args',
-                                          '-p', 'step:=false'] + sp, 'MOVE\n\n'))
-        elif s == 'funnel':
-            jobs.append(('깔때기 → MIX', ['ros2', 'run', PKG, 'funnel_pick', '--ros-args',
-                                         '-p', 'step:=false', '-p', 'confirm_grasp:=false'] + sp, 'MOVE\n'))
-        elif s == 'pour':
-            if not pour:
-                raise ValueError('steps 에 pour 가 있으면 -p pour:="B=4:25" 처럼 적어 주세요')
-            for src, ml, have in pour:
-                jobs.append((f'따르기 {src} {ml:g}mL (튜브 {have:g}mL)',
-                             ['ros2', 'run', PKG, 'pour_test', '--ros-args', '-p', 'step:=false',
-                              '-p', f'src:={src}', '-p', f'ml:={ml:g}', '-p', f'have:={have:g}'] + sp,
-                             'MOVE\n'))
-        elif s == 'funnel_off':
-            jobs.append(('깔때기 → 꽂이', ['ros2', 'run', PKG, 'funnel_pick', '--ros-args', '-p', 'mode:=return',
-                                          '-p', 'step:=false', '-p', 'confirm_grasp:=false'] + sp, 'MOVE\n'))
-        elif s == 'stir':
-            jobs.append(('젓기', ['ros2', 'run', PKG, 'funnel_pick', '--ros-args',
-                                 '-p', 'points_file:=src/cm_teach_test/config/stir_points.yaml',
-                                 '-p', 'step:=false', '-p', 'confirm_grasp:=false'] + sp, 'MOVE\n'))
-        else:
-            raise ValueError(f'모르는 동작 {s!r} (가능: {", ".join(ALL)})')
-    if step:   # 단계마다 Enter: 자식 프로그램이 터미널에서 직접 묻는다
-        jobs = [(d, [x if x not in ('step:=false', 'confirm_grasp:=false') else 'step:=true' for x in cmd], None)
-                for d, cmd, _ in jobs]
-    return jobs
+class Runner:
+    def __init__(self, step, speed, scale, dry):
+        self.step, self.speed, self.scale, self.dry = step, speed, scale, dry
+        self.now = {d: 0.0 for d in DYES}     # 이번 사이클에 MIX 에 넣은 양
+        self.last = None                      # 마지막 measure 결과
+        self.n = 0
+
+    # ---- 실행 도우미 ----
+    def ros(self, desc, args, feed='MOVE\n'):
+        sp = ['-p', f'speed:={self.speed:g}'] if self.speed else []
+        if self.step:
+            args = ['step:=true' if x in ('step:=false', 'confirm_grasp:=false') else x for x in args]
+            feed = None
+        cmd = ['ros2', 'run', PKG] + args + sp
+        self.n += 1
+        print(f'\n===== [{self.n}] {desc} =====\n  {" ".join(cmd[2:])}', flush=True)
+        if self.dry:
+            return
+        r = subprocess.run(cmd, input=feed, text=True)
+        if r.returncode != 0:
+            raise Stop(f'{desc} 가 실패했어요 (코드 {r.returncode})')
+
+    def py(self, desc, args, show=True):
+        """python3 스크립트를 돌려 마지막 JSON 줄(또는 RESULT 줄)을 돌려준다."""
+        cmd = [sys.executable] + args
+        if show:
+            self.n += 1
+            print(f'\n===== [{self.n}] {desc} =====\n  {" ".join(args)}', flush=True)
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        out = r.stdout.strip().splitlines()
+        if show:
+            for line in out:
+                if not line.startswith('RESULT '):
+                    print('  ' + line)
+        if r.returncode != 0:
+            raise Stop(f'{desc} 실패: {(r.stderr or r.stdout).strip()[-300:]}')
+        for line in reversed(out):
+            line = line[7:] if line.startswith('RESULT ') else line
+            if line.startswith('{'):
+                return json.loads(line)
+        raise Stop(f'{desc}: 결과를 못 읽었어요')
+
+    def tubes(self):
+        return self.py('튜브 남은 양', [MODEL, 'tubes', '--json'], show=False)
+
+    # ---- 동작 ----
+    def water(self):
+        self.ros('물 튜브 → MIX', ['pick_place_test', '--ros-args', '-p', 'step:=false'], 'MOVE\n\n')
+
+    def blank(self):
+        if self.dry:
+            print(f'\n===== 기준(물) 잡기 =====\n  {MEASURE} --once-blank')
+            return
+        r = self.py('기준(물) 잡기', [MEASURE, '--once-blank'])
+        if not r.get('ok'):
+            raise Stop(r.get('error', '기준을 못 잡았어요'))
+
+    def funnel(self):
+        self.ros('깔때기 → MIX', ['funnel_pick', '--ros-args', '-p', 'step:=false', '-p', 'confirm_grasp:=false'])
+
+    def funnel_off(self):
+        self.ros('깔때기 → 꽂이', ['funnel_pick', '--ros-args', '-p', 'mode:=return',
+                                  '-p', 'step:=false', '-p', 'confirm_grasp:=false'])
+
+    def stir(self):
+        self.ros('젓기', ['funnel_pick', '--ros-args', '-p', 'points_file:=src/cm_teach_test/config/stir_points.yaml',
+                         '-p', 'step:=false', '-p', 'confirm_grasp:=false'])
+
+    def pour_list(self, items):
+        """items: [(색, mL, have 또는 None)]. 튜브 양 확인 → 따르기 → 남은 양 줄이기."""
+        t = self.tubes()
+        for src, ml, have in items:
+            if ml <= 0:
+                continue
+            h = have if have is not None else t.get(src)
+            if h is None:
+                raise Stop(f'{src} 튜브 양을 몰라요: python3 {MODEL} tubes --set {src}=25')
+            if h > MAX_HAVE + 0.01:
+                raise Stop(f'{src} 튜브 {h:g}mL 는 따르기 표(최대 {MAX_HAVE:g}mL)보다 많아요')
+            if h - ml < MIN_LEFT:
+                raise Stop(f'{src} 튜브에 {h:g}mL 라 {ml:g}mL 를 못 따라요 (최소 {MIN_LEFT:g}mL 남아야 함). 채우고 tubes --set')
+            self.ros(f'따르기 {src} {ml:g}mL (튜브 {h:g} → {h - ml:g}mL)',
+                     ['pour_test', '--ros-args', '-p', 'step:=false', '-p', f'src:={src}',
+                      '-p', f'ml:={ml:g}', '-p', f'have:={h:g}'])
+            if not self.dry:
+                t = self.py('', [MODEL, 'tubes', '--use', f'{src}={ml:g}', '--json'], show=False)
+            else:
+                t[src] = h - ml
+            if src in self.now:
+                self.now[src] += ml
+
+    def recipe(self, target):
+        r = self.py(f'레시피 계산 (목표 RGB {target})',
+                    [MODEL, 'mix', '--target', target, '--json', '--min-ml', '2', '--scale', f'{self.scale:g}'])
+        print(f'  전부: {r["full_ml"]}  → 처음 붓기({self.scale:g}배): {r["ml"]}  예상 RGB {r["pred_rgb"]}')
+        return [(d, float(r['ml'].get(d, 0)), None) for d in DYES]
+
+    def measure(self, label):
+        if self.dry:
+            print(f'\n===== 색 재기 =====\n  {MEASURE} --once {label}')
+            return
+        r = self.py('색 재기', [MEASURE, '--once', label])
+        if not r.get('ok'):
+            raise Stop(r.get('error', '색을 못 쟀어요'))
+        self.last = r
+        return r
+
+    def fix(self, target, label):
+        if self.dry:
+            print('\n===== 보정 판단 (measure 결과로) =====')
+            return
+        if not target or self.last is None:
+            raise Stop('fix 는 target 과 measure 가 먼저 있어야 해요')
+        now = ','.join(f'{d}={v:g}' for d, v in self.now.items())
+        A = ','.join(f'{v:g}' for v in self.last['A'])
+        r = self.py('보정 판단', [MODEL, 'fix', '--target', target, '--measured-a', A, '--now', now,
+                                 '--min-ml', '2', '--json'])
+        add = {d: float(v) for d, v in r['add_ml'].items() if float(v) > 0}
+        print(f'  지금 오차 {r["error_now"]:.3f} → 더 부으면 {r["error_after"]:.3f}   더 부을 양 {add or "없음"}')
+        if not r['need']:
+            print('  목표에 충분히 가까워요. 보정 안 함')
+            return
+        self.funnel()
+        self.pour_list([(d, add[d], None) for d in DYES if d in add])
+        self.funnel_off()
+        self.stir()
+        self.measure(label + '_fix')
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('cycle')
-    for k, v in (('steps', 'water,funnel'), ('pour', ''), ('speed', 0.0), ('dry_run', False), ('step', False)):
+    for k, v in (('steps', 'water,funnel'), ('pour', ''), ('target', ''), ('label', ''), ('speed', 0.0),
+                 ('scale', 0.85), ('dry_run', False), ('step', False)):
         node.declare_parameter(k, v)
     P = lambda k: node.get_parameter(k).value  # noqa: E731
-    steps = [s.strip() for s in str(P('steps')).split(',') if s.strip()]
-    pour_text, speed, dry = str(P('pour')), float(P('speed') or 0), bool(P('dry_run'))
-    step = bool(P('step'))
+    steps_txt = str(P('steps')).strip()
+    steps = list(ALL) if steps_txt == 'all' else [s.strip() for s in steps_txt.split(',') if s.strip()]
+    target = str(P('target')).replace(' ', '')
+    pour_txt, speed, scale = str(P('pour')), float(P('speed') or 0), float(P('scale'))
+    dry, step = bool(P('dry_run')), bool(P('step'))
+    label = str(P('label')) or ('T' + target.replace(',', '_') if target else 'cycle')
     node.destroy_node()
     rclpy.shutdown()
 
+    code = 0
     try:
+        bad = [s for s in steps if s not in ALL]
+        if bad:
+            raise Stop(f'모르는 동작 {bad} (가능: {", ".join(ALL)}, 또는 all)')
         if speed and not 0 < speed <= 30:
-            raise ValueError('speed 는 30% 이하')
-        jobs = build(steps, parse_pour(pour_text), speed, step)
-    except ValueError as e:
-        print('멈춤:', e)
-        raise SystemExit(1)
+            raise Stop('speed 는 30% 이하')
+        if not 0.5 <= scale <= 1.0:
+            raise Stop('scale 은 0.5~1.0')
+        if not os.path.exists(MODEL) or not os.path.exists(MEASURE):
+            raise Stop('저장소 최상위 폴더에서 실행하세요 (src/tools 가 안 보여요)')
+        if 'pour' in steps and not target and not pour_txt:
+            raise Stop('pour 를 하려면 -p target:=R,G,B 또는 -p pour:="B=4" 를 주세요')
+        if 'fix' in steps and not target:
+            raise Stop('fix 는 target 이 필요해요')
 
-    print('이어서 돌릴 동작:')
-    for i, (desc, cmd, _) in enumerate(jobs, 1):
-        print(f'  {i}. {desc:24s} {" ".join(cmd[2:])}')
-    if dry:
-        return
-    print('\n저장소 최상위에서 실행했는지, MIX·꽂이 자리, 튜브·깔때기 위치, E-STOP 을 확인하세요.')
-    if step:
-        print('단계 모드: 동작마다 MOVE 를 입력하고, 단계마다 Enter 를 누르세요.')
-    elif input('한 번에 움직이려면 MOVE 입력: ').strip() != 'MOVE':
-        print('취소했어요.')
-        return
-    for i, (desc, cmd, feed) in enumerate(jobs, 1):
-        print(f'\n===== [{i}/{len(jobs)}] {desc} =====', flush=True)
-        try:
-            r = subprocess.run(cmd, input=feed, text=True)
-        except KeyboardInterrupt:
-            print('\nCtrl+C: 사이클을 멈춰요')
-            raise SystemExit(1)
-        if r.returncode != 0:
-            print(f'\n[{i}/{len(jobs)}] {desc} 가 실패했어요 (코드 {r.returncode}). 여기서 멈춰요.')
-            raise SystemExit(r.returncode)
-    print('\n사이클을 모두 끝냈어요.')
+        run = Runner(step, speed, scale, dry)
+        items = run.recipe(target) if ('pour' in steps and target) else parse_ml(pour_txt)
+        print('\n이어서 돌릴 동작: ' + ' → '.join(steps))
+        if 'pour' in steps:
+            print('붓기: ' + (', '.join(f'{s} {m:g}mL' for s, m, _ in items if m > 0) or '없음'))
+            print('튜브 남은 양: ' + json.dumps(run.tubes()))
+        if not dry:
+            print('\ncolor_measure 화면 창을 껐는지, MIX·꽂이 자리, 튜브·깔때기 위치, E-STOP 을 확인하세요.')
+            if step:
+                print('단계 모드: 동작마다 MOVE 를 입력하고, 단계마다 Enter 를 누르세요.')
+            elif input('한 번에 움직이려면 MOVE 입력: ').strip() != 'MOVE':
+                print('취소했어요.')
+                return
+        for s in steps:
+            if s == 'pour':
+                run.pour_list(items)
+            elif s == 'measure':
+                run.measure(label)
+            elif s == 'fix':
+                run.fix(target, label)
+            else:
+                getattr(run, s)()
+        print('\n사이클을 모두 끝냈어요.')
+        if run.last:
+            print(f'마지막 색: RGB {run.last["rgb"]}  A {run.last["A"]}' + (f'  (목표 RGB {target})' if target else ''))
+        print('넣은 양: ' + ', '.join(f'{d} {v:g}mL' for d, v in run.now.items()))
+    except Stop as e:
+        print('\n멈춤:', e)
+        code = 1
+    except KeyboardInterrupt:
+        print('\nCtrl+C: 사이클을 멈춰요')
+        code = 1
+    raise SystemExit(code)
 
 
 if __name__ == '__main__':
