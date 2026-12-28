@@ -6,6 +6,8 @@
     ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p steps:=all   # 목표 색으로 한 사이클 통째
     ros2 run cm_teach_test cycle --ros-args -p steps:=pour -p pour:="B=4"           # 파랑 4mL 만
     ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p dry_run:=true  # 레시피·순서만 출력
+    ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p steps:=stir,measure,fix \
+        -p poured:="Y=3.5,B=3.5"          # 중간에 멈췄을 때: 이미 MIX 에 넣은 양을 알려 주고 이어서
 
 동작 (steps 에 쉼표로, 이 순서대로. all = water,blank,funnel,pour,funnel_off,stir,measure,fix):
   water      pick_place_test       물 20mL 튜브 → MIX
@@ -152,7 +154,7 @@ class Runner:
 
     def recipe(self, target):
         r = self.py(f'레시피 계산 (목표 RGB {target})',
-                    [MODEL, 'mix', '--target', target, '--json', '--min-ml', '2', '--scale', f'{self.scale:g}'])
+                    [MODEL, 'mix', f'--target={target}', '--json', '--min-ml', '2', '--scale', f'{self.scale:g}'])
         print(f'  전부: {r["full_ml"]}  → 처음 붓기({self.scale:g}배): {r["ml"]}  예상 RGB {r["pred_rgb"]}')
         return [(d, float(r['ml'].get(d, 0)), None) for d in DYES]
 
@@ -174,7 +176,7 @@ class Runner:
             raise Stop('fix 는 target 과 measure 가 먼저 있어야 해요')
         now = ','.join(f'{d}={v:g}' for d, v in self.now.items())
         A = ','.join(f'{v:g}' for v in self.last['A'])
-        r = self.py('보정 판단', [MODEL, 'fix', '--target', target, '--measured-a', A, '--now', now,
+        r = self.py('보정 판단', [MODEL, 'fix', f'--target={target}', f'--measured-a={A}', f'--now={now}',
                                  '--min-ml', '2', '--json'])
         add = {d: float(v) for d, v in r['add_ml'].items() if float(v) > 0}
         print(f'  지금 오차 {r["error_now"]:.3f} → 더 부으면 {r["error_after"]:.3f}   더 부을 양 {add or "없음"}')
@@ -192,7 +194,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('cycle')
     for k, v in (('steps', 'water,funnel'), ('pour', ''), ('target', ''), ('label', ''), ('speed', 0.0),
-                 ('scale', 0.85), ('dry_run', False), ('step', False)):
+                 ('scale', 0.85), ('dry_run', False), ('step', False), ('poured', '')):
         node.declare_parameter(k, v)
     P = lambda k: node.get_parameter(k).value  # noqa: E731
     steps_txt = str(P('steps')).strip()
@@ -200,6 +202,7 @@ def main(args=None):
     target = str(P('target')).replace(' ', '')
     pour_txt, speed, scale = str(P('pour')), float(P('speed') or 0), float(P('scale'))
     dry, step = bool(P('dry_run')), bool(P('step'))
+    poured_txt = str(P('poured'))
     label = str(P('label')) or ('T' + target.replace(',', '_') if target else 'cycle')
     node.destroy_node()
     rclpy.shutdown()
@@ -221,6 +224,11 @@ def main(args=None):
             raise Stop('fix 는 target 이 필요해요')
 
         run = Runner(step, speed, scale, dry)
+        for src, ml, _ in parse_ml(poured_txt):
+            if src in run.now:
+                run.now[src] += ml
+        if poured_txt:
+            print('이미 넣은 양: ' + ', '.join(f'{d} {v:g}mL' for d, v in run.now.items()))
         items = run.recipe(target) if ('pour' in steps and target) else parse_ml(pour_txt)
         print('\n이어서 돌릴 동작: ' + ' → '.join(steps))
         if 'pour' in steps:

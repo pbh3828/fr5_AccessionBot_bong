@@ -15,7 +15,7 @@ vision:
   symmetry_deg: 180
   max_dz_mm: 10
   reference: {x: -244.27, y: 707.6, z: 189.84, yaw_deg: 88.18, side_px: 31.8, at: '2026-12-20T14:55:42'}
-  reference_mix: {x: -31.65, y: 704.94, z: 236.65, yaw_deg: -91.7, at: '2026-12-27T14:39:03'}
+  reference_mix: {x: -31.91, y: 704.15, z: 236.53, yaw_deg: -89.27, at: '2026-12-28T12:57:24'}
 hand_eye:
   translation_mm: [-28.85, -56.37, 110.73]
   quat_xyzw: [0.497771, -0.499847, 0.497918, 0.504434]

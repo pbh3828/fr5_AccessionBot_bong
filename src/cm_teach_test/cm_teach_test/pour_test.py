@@ -97,7 +97,7 @@ def plan(data, angle, src='W'):
 def main(args=None):
     rclpy.init(args=args)
     node = rclpy.create_node('pour_test')
-    for k, v in (('angle', 90.0), ('ml', 0.0), ('have', 0.0), ('wait', 3.0), ('speed', 0.0), ('tilt_speed', 0.0),
+    for k, v in (('angle', 90.0), ('ml', 0.0), ('have', 0.0), ('wait', 4.0), ('speed', 0.0), ('tilt_speed', 0.0),
                  ('step', True), ('dry_run', False), ('points_file', ''), ('src', 'W'),
                  ('grip_settle_s', 1.5), ('drip_s', 1.0)):
         # angle:=90 처럼 정수로 줘도 되게 (ROS 는 90 을 INTEGER 로 읽어서 DOUBLE 과 충돌)
@@ -122,20 +122,27 @@ def main(args=None):
         tspeed = float(P('tilt_speed') or (data.get('pour') or {}).get('tilt_speed_pct', speed))
         angle, wait = float(P('angle')), float(P('wait'))
         ml, have = float(P('ml')), float(P('have'))
+        src = P('src')
+        if isinstance(src, bool):      # ROS 가 'Y' 를 true(불리언)로 읽는다 (YAML 1.1). 12-28
+            src = 'Y' if src else 'N'
+        src = str(src).upper()
+        # 칸마다 따르기 표가 다를 수 있다 (12-28 파랑 칸은 물 칸보다 덜 나옴): sources.<색>.pour_table 이 우선
+        src_cfg = (data.get('sources') or {}).get(src) or {}
+        table = src_cfg.get('pour_table') or data.get('pour_table')
+        table_name = f'sources.{src}.pour_table' if src_cfg.get('pour_table') else 'pour_table'
         if ml > 0:
             if have <= 0:
                 raise Stop('ml 을 쓰려면 지금 튜브 양 have(mL)도 주세요. 예: -p ml:=3 -p have:=22')
             try:
-                angle = round(pg.angle_for_volume(data['pour_table'], have, ml), 1)
+                angle = round(pg.angle_for_volume(table, have, ml), 1)
             except (KeyError, ValueError) as e:
                 raise Stop(f'각도를 못 정했어요: {e}')
-            print(f'{have:g}mL 에서 {ml:g}mL 따르기 → {angle:.1f}° (남을 양 {have - ml:g}mL, 오차 약 ±1.5mL)')
+            print(f'{have:g}mL 에서 {ml:g}mL 따르기 → {angle:.1f}° (남을 양 {have - ml:g}mL, 표 {table_name}, 오차 약 ±1.5mL)')
         for name, v in (('speed', speed), ('tilt_speed', tspeed)):
             if not 0 < v <= MAX_SPEED:
                 raise Stop(f'{name} {v}% 는 안 돼요 (0 < v <= {MAX_SPEED})')
         if not 0 <= wait <= 30:
             raise Stop('wait 는 0~30초')
-        src = str(P('src')).upper()
         pl = plan(data, angle, src)
         N, src_name = pick_names(data, src)
         grasp_pct = (data.get('gripper') or {}).get('grasp', 65)
