@@ -181,8 +181,7 @@ def main(args=None):
 
         print(f'\n{src_name} 튜브가 {N["GRASP"]} 칸에 있는지, 깔때기가 MIX 에 꽂혔는지, E-STOP 에 손이 닿는지 확인하세요.')
         if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
-            print('취소했어요.')
-            return
+            raise Stop('취소했어요 (MOVE 를 안 쳐서 안 움직였어요)')
         time.sleep(P('grip_settle_s'))
 
         def ask(desc):

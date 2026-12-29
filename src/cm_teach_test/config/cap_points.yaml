@@ -1,35 +1,43 @@
-# 초록 튜브 뚜껑(지름 31mm) 비전 pick → MIX 튜브 위에 얹기 (돌려 닫지는 않음). 12-27
-# 실행: ros2 run cm_teach_test funnel_pick --ros-args -p points_file:=src/cm_teach_test/config/cap_points.yaml
-#   -p mode:=teach  (뚜껑을 기준 자리에 두고) → mode:=check → 그냥 실행(run)
-# 점은 웹앱으로 찍어서 아래 points 에 넣는다:
-#   CM_CAP_LOOK        D435 가 뚜껑 놓는 곳을 위에서 내려다보는 자세 (넓게 보이게, 30~40cm 위)
-#   CM_CAP_GRASP       기준 자리 뚜껑을 위에서 잡는 자세 (그리퍼 연 채로 손가락이 뚜껑 양옆)
-#   CM_CAP_PLACE_ABOVE MIX 튜브 바로 위 (뚜껑을 든 채)
-#   CM_CAP_PLACE_DOWN  뚜껑이 튜브 입구에 얹히는 높이
+# cm_teach_test 교시점. points는 record_points로 기록한다 (관절 deg, TCP mm/deg)
 point_prefix: CM_CAP
 action: place
 speed_pct: 10
-max_linear_mm: 250
-gripper: {open: 100, grasp: 65}   # 31mm. 튜브(약 30mm)가 65%, 젓는 봉 블록(30mm)이 70% → 시험해서 맞추기
+max_linear_mm: 450
+gripper: {open: 100, grasp: 67}
 bar_width_mm: null
-pre_mm: 60          # 잡는 점 위 접근 높이
-lift_mm: 80         # 잡고 들어 올리는 높이
+pre_mm: 60
+lift_mm: 200
 vision:
-  kind: circle       # 마커 대신 색 동그라미
+  kind: circle
   circle:
     diameter_mm: 31
-    hsv_lo: [35, 60, 40]     # OpenCV HSV (H 0~179). 초록. 안 잡히면 aruco 창 대신 check 의 카메라 창 보고 조정
-    hsv_hi: [90, 255, 255]
+    hsv_lo: [70, 60, 20]
+    hsv_hi: [110, 255, 255]
     min_px: 25
     max_px: 400
     min_round: 0.7
   frames: 15
   min_ok: 10
-  max_shift_mm: 150   # 기준 자리에서 이만큼 안이면 어디 있든 집는다 (LOOK 화면 안)
-  max_yaw_deg: 360    # 둥글어서 방향 없음
+  max_shift_mm: 150
+  max_yaw_deg: 360
   max_dz_mm: 15
-  reference: null     # mode:=teach 로 저장
+  reference: {x: -607.14, y: 109.17, z: 10.39, yaw_deg: 90.35, side_px: 75.5, at: '2026-12-29T17:01:07'}
+  refine: {height_mm: 200, frames: 15, max_fix_mm: 12}
+  reference_near: {x: -620.34, y: 90.19, z: 1.46, yaw_deg: 90.35, side_px: 146.8,
+    at: '2026-12-29T17:01:21'}
 hand_eye:
   translation_mm: [-28.85, -56.37, 110.73]
   quat_xyzw: [0.497771, -0.499847, 0.497918, 0.504434]
-points: {}
+points:
+  CM_CAP_LOOK:
+    joints_deg: [-33.007, -81.127, 78.172, -86.823, -88.683, -32.86]
+    tcp: [-527.847, 218.829, 493.28, -179.471, 1.227, 89.856]
+  CM_CAP_GRASP:
+    joints_deg: [-19.053, -54.982, 103.729, -138.841, -88.661, -18.904]
+    tcp: [-607.472, 99.702, 104.308, -179.478, 1.237, 89.858]
+  CM_CAP_PLACE_ABOVE:
+    joints_deg: [-96.226, -62.516, 63.241, -90.763, -88.658, -11.346]
+    tcp: [-28.244, 700.694, 425.444, -179.698, 1.308, 5.123]
+  CM_CAP_PLACE_DOWN:
+    joints_deg: [-96.226, -60.952, 74.035, -103.121, -88.658, -11.346]
+    tcp: [-28.247, 700.692, 335.446, -179.698, 1.308, 5.123]

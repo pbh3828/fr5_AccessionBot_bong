@@ -311,6 +311,11 @@ def main(args=None):
                 if lines is not None:
                     viewer.lines = list(lines)
 
+        rf = v.get('refine') or None                      # 가까이서 한 번 더 보기 (cap)
+        near_data = dict(data)
+        if rf:
+            near_data['vision'] = dict(v, frames=int(rf.get('frames', v['frames'])))
+
         def run_seq(cam_used):
             print(f'\nE-STOP에 손이 닿는지 확인하세요. 로봇이 {pf}_LOOK 으로 움직입니다.')
             if input('움직이려면 MOVE 입력: ').strip() != 'MOVE':
@@ -355,8 +360,24 @@ def main(args=None):
                     'x': round(m[0], 2), 'y': round(m[1], 2), 'z': round(m[2], 2),
                     'yaw_deg': round(m[3], 2), 'side_px': round(res['side_px'], 1),
                     'at': datetime.datetime.now().isoformat(timespec='seconds')}
+                if rf:   # 12-29 가까이서 한 번 더: 찍은 GRASP 위 refine 높이에서 본 기준도 저장
+                    rpose = g.offset_z(taught_grasp, float(rf.get('height_mm', 150)))
+                    d = math.dist(io.tcp_pose()[:3], rpose[:3])
+                    if d > data.get('max_linear_mm', 250):
+                        raise Stop(f'가까이 보는 자리까지 직선 {d:.0f}mm 가 너무 길어요')
+                    io.call_ok(c.cart_point(1, rpose))
+                    io.call_ok(c.cart_point(2, look['tcp']))
+                    move(c.movel(1, speed), '가까이 보기 (찍은 GRASP 위, 기준용)', tcp=rpose)
+                    time.sleep(0.5)
+                    m2, res2 = measure(io, cam_used, near_data, P('save_dir'))
+                    data['vision']['reference_near'] = {
+                        'x': round(m2[0], 2), 'y': round(m2[1], 2), 'z': round(m2[2], 2),
+                        'yaw_deg': round(m2[3], 2), 'side_px': round(res2['side_px'], 1),
+                        'at': datetime.datetime.now().isoformat(timespec='seconds')}
+                    move(c.movel(2, speed), f'MoveL → {pf}_LOOK (돌아가기)', tcp=look['tcp'])
                 teach_file.save(path, data)
-                print('기준 마커 위치를 저장했어요. 이제 mode:=check 로 확인하세요.')
+                print('기준 마커 위치를 저장했어요' + (' (멀리·가까이 둘 다)' if rf else '') +
+                      '. 이제 mode:=check 로 확인하세요.')
                 return
 
             r = (ref['x'], ref['y'], ref['z'], ref['yaw_deg'])
@@ -384,6 +405,32 @@ def main(args=None):
                 print('check 모드라 여기서 멈춰요. 계산한 잡는 점이 찍은 값과 몇 mm 안이면 정상이에요.')
                 return
 
+            start = io.tcp_pose()
+            if rf and v.get('reference_near'):
+                # 12-29 가까이서 한 번 더 보고 맞추기 (뚜껑처럼 여유가 5mm 밖에 없을 때)
+                rn = v['reference_near']
+                rn = (rn['x'], rn['y'], rn['z'], rn['yaw_deg'])
+                rpose = g.offset_z(grasp, float(rf.get('height_mm', 150)))
+                d = math.dist(start[:3], rpose[:3])
+                if d > data.get('max_linear_mm', 250):
+                    raise Stop(f'가까이 보는 자리까지 직선 {d:.0f}mm 가 너무 길어요')
+                io.call_ok(c.cart_point(1, rpose))
+                move(c.movel(1, speed), '가까이 보기 (잡는 점 위)', tcp=rpose)
+                time.sleep(0.5)
+                m2, _ = measure(io, cam_used, near_data, P('save_dir'))
+                dyaw2 = 0.0 if is_circle(v) else g.fold_deg(m2[3] - rn[3], float(v.get('symmetry_deg', 0)))
+                grasp2 = g.correct_pose(taught_grasp, rn, (m2[0], m2[1], m2[2], rn[3] + dyaw2))
+                fix = math.hypot(grasp2[0] - grasp[0], grasp2[1] - grasp[1])
+                print(f'  가까이 본 보정: {fix:.1f} mm  → 잡는 점 {fmt(grasp2)}')
+                if fix > float(rf.get('max_fix_mm', 12)):
+                    raise Stop(f'멀리 본 값과 가까이 본 값이 {fix:.1f}mm 나 달라요 (허용 {rf.get("max_fix_mm", 12)}mm)')
+                grasp = grasp2
+                pre = g.offset_z(grasp, float(data.get('pre_mm', 60)))
+                lift = g.offset_z(grasp, float(data.get('lift_mm', 120)))
+                start = rpose
+            elif rf:
+                print('  (reference_near 가 없어서 가까이 보기는 건너뜀 → mode:=teach 다시)')
+
             # 점 등록 (번호는 1부터 연속)
             io.call_ok(c.cart_point(1, pre))
             io.call_ok(c.cart_point(2, grasp))
@@ -392,7 +439,6 @@ def main(args=None):
             io.call_ok(c.cart_point(5, above['tcp']))
             io.call_ok(c.jnt_point(2, above['joints_deg']))
 
-            start = io.tcp_pose()
             for a, b, name in ((start, pre, '접근점'), (pre, lift, '들기')):
                 d = math.dist(a[:3], b[:3])
                 if d > data.get('max_linear_mm', 250):

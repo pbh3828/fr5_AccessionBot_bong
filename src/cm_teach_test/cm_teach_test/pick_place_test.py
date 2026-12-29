@@ -93,8 +93,8 @@ def main(args=None):
 
         print('\n빈 튜브인지, place 구멍이 비었는지, E-STOP에 손이 닿는지 확인하세요.')
         if input('실제로 움직이려면 MOVE 입력: ').strip() != 'MOVE':
-            print('취소했어요.')
-            return
+            print('취소했어요. (MOVE 를 안 쳐서 안 움직였어요)')
+            raise SystemExit(1)
 
         for cmd in setup:
             io.call_ok(cmd)

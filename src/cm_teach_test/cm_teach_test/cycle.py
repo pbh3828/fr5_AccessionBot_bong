@@ -9,7 +9,7 @@
     ros2 run cm_teach_test cycle --ros-args -p target:=101,134,103 -p steps:=stir,measure,fix \
         -p poured:="Y=3.5,B=3.5"          # 중간에 멈췄을 때: 이미 MIX 에 넣은 양을 알려 주고 이어서
 
-동작 (steps 에 쉼표로, 이 순서대로. all = water,blank,funnel,pour,funnel_off,stir,measure,fix):
+동작 (steps 에 쉼표로, 이 순서대로. all = water,blank,funnel,pour,funnel_off,stir,measure,fix,cap):
   water      pick_place_test       물 20mL 튜브 → MIX
   blank      color_measure --once-blank   MIX 물로 기준 잡기 (C922)
   funnel     funnel_pick           큰 깔때기 → MIX 위
@@ -18,6 +18,7 @@
   stir       funnel_pick (stir_points.yaml)  젓고 봉 돌려놓기
   measure    color_measure --once  색 재기 (CSV 저장)
   fix        color_model fix       목표와 차이가 크면 모자란 색을 더 붓고 (funnel→pour→funnel_off→stir→measure) 한 번 더
+  cap        funnel_pick (cap_points.yaml)  초록 뚜껑을 카메라로 찾아 집어서 MIX 튜브 위에 얹기 (12-29)
 
 튜브 남은 양: data/color/tubes.json (color_model.py tubes). 따를 때마다 자동으로 줄인다.
   새로 채웠으면: python3 src/tools/color_model.py tubes --set R=25,B=25,Y=25,W=25
@@ -33,7 +34,7 @@ import sys
 import rclpy
 
 PKG = 'cm_teach_test'
-ALL = ('water', 'blank', 'funnel', 'pour', 'funnel_off', 'stir', 'measure', 'fix')
+ALL = ('water', 'blank', 'funnel', 'pour', 'funnel_off', 'stir', 'measure', 'fix', 'cap')
 DYES = ('Y', 'B', 'R')            # 붓는 순서 (옅은 색부터)
 MODEL = 'src/tools/color_model.py'
 MEASURE = 'src/tools/color_measure.py'
@@ -128,6 +129,10 @@ class Runner:
     def stir(self):
         self.ros('젓기', ['funnel_pick', '--ros-args', '-p', 'points_file:=src/cm_teach_test/config/stir_points.yaml',
                          '-p', 'step:=false', '-p', 'confirm_grasp:=false'])
+
+    def cap(self):
+        self.ros('뚜껑 얹기', ['funnel_pick', '--ros-args', '-p', 'points_file:=src/cm_teach_test/config/cap_points.yaml',
+                            '-p', 'step:=false', '-p', 'confirm_grasp:=false'])
 
     def pour_list(self, items):
         """items: [(색, mL, have 또는 None)]. 튜브 양 확인 → 따르기 → 남은 양 줄이기."""
