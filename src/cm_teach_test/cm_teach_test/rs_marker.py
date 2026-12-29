@@ -28,7 +28,17 @@ def solve(corners, K, dist, size_mm):
     return (rvec.reshape(3), tvec.reshape(3)) if ok else None
 
 
-class D435:
+def D435(warmup=20):
+    """cam_server 가 켜져 있으면(또는 CAM_SERVER) 거기서 받고, 아니면 직접 연다 (12-29)."""
+    from cm_teach_test import cam_client
+    url = cam_client.server_url()
+    if url:
+        print(f'  D435: cam_server({url}) 에서 받아요')
+        return cam_client.RemoteD435(url)
+    return LocalD435(warmup)
+
+
+class LocalD435:
     """컬러 1280x720 + 깊이(외부값을 얻으려고만 켠다)."""
 
     def __init__(self, warmup=20):

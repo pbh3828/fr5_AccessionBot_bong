@@ -30,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 import rclpy
 
@@ -38,6 +39,7 @@ ALL = ('water', 'blank', 'funnel', 'pour', 'funnel_off', 'stir', 'measure', 'fix
 DYES = ('Y', 'B', 'R')            # 붓는 순서 (옅은 색부터)
 MODEL = 'src/tools/color_model.py'
 MEASURE = 'src/tools/color_measure.py'
+STATUS = 'data/status.json'       # 대시보드가 읽는 진행 상태 (12-29)
 MIN_LEFT = 3.5                     # 따르기 표 끝(90°에서 3mL 남음) + 여유
 MAX_HAVE = 25.0                    # 따르기 표 시작 (80°에서 25mL)
 
@@ -68,6 +70,29 @@ class Runner:
         self.now = {d: 0.0 for d in DYES}     # 이번 사이클에 MIX 에 넣은 양
         self.last = None                      # 마지막 measure 결과
         self.n = 0
+        self.st = dict(state='idle', steps=[], step='', sub='', label='', pour=[], now=self.now,
+                       last=None, log=[], started=time.time(), updated=time.time(), cycle_id=int(time.time()))
+
+    # ---- 대시보드용 상태 (data/status.json) ----
+    def save(self, **kw):
+        if self.dry:
+            return
+        self.st.update(kw)
+        self.st['now'] = dict(self.now)
+        self.st['last'] = self.last
+        self.st['updated'] = time.time()
+        try:
+            os.makedirs(os.path.dirname(STATUS), exist_ok=True)
+            tmp = STATUS + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(self.st, f, ensure_ascii=False)
+            os.replace(tmp, STATUS)
+        except OSError:
+            pass
+
+    def note(self, text):
+        self.st['log'] = (self.st.get('log') or [])[-40:] + [f'{time.strftime("%H:%M:%S")} {text}']
+        self.save()
 
     # ---- 실행 도우미 ----
     def ros(self, desc, args, feed='MOVE\n'):
@@ -78,11 +103,14 @@ class Runner:
         cmd = ['ros2', 'run', PKG] + args + sp
         self.n += 1
         print(f'\n===== [{self.n}] {desc} =====\n  {" ".join(cmd[2:])}', flush=True)
+        self.save(sub=desc)
+        self.note(f'시작: {desc}')
         if self.dry:
             return
         r = subprocess.run(cmd, input=feed, text=True)
         if r.returncode != 0:
             raise Stop(f'{desc} 가 실패했어요 (코드 {r.returncode})')
+        self.note(f'끝: {desc}')
 
     def py(self, desc, args, show=True):
         """python3 스크립트를 돌려 마지막 JSON 줄(또는 RESULT 줄)을 돌려준다."""
@@ -90,6 +118,8 @@ class Runner:
         if show:
             self.n += 1
             print(f'\n===== [{self.n}] {desc} =====\n  {" ".join(args)}', flush=True)
+            self.save(sub=desc)
+            self.note(f'시작: {desc}')
         r = subprocess.run(cmd, capture_output=True, text=True)
         out = r.stdout.strip().splitlines()
         if show:
@@ -151,7 +181,9 @@ class Runner:
                      ['pour_test', '--ros-args', '-p', 'step:=false', '-p', f'src:={src}',
                       '-p', f'ml:={ml:g}', '-p', f'have:={h:g}'])
             if not self.dry:
-                t = self.py('', [MODEL, 'tubes', '--use', f'{src}={ml:g}', '--json'], show=False)
+                # have 를 직접 적었으면(:25) 그 값에서 뺀 양을 그대로 기록 (12-29: 안 그러면 기록이 마이너스로 감)
+                arg = ['--set', f'{src}={h - ml:g}'] if have is not None else ['--use', f'{src}={ml:g}']
+                t = self.py('', [MODEL, 'tubes'] + arg + ['--json'], show=False)
             else:
                 t[src] = h - ml
             if src in self.now:
@@ -171,6 +203,7 @@ class Runner:
         if not r.get('ok'):
             raise Stop(r.get('error', '색을 못 쟀어요'))
         self.last = r
+        self.note(f'색: RGB {r["rgb"]}  A {r["A"]}')
         return r
 
     def fix(self, target, label):
@@ -234,7 +267,8 @@ def main(args=None):
                 run.now[src] += ml
         if poured_txt:
             print('이미 넣은 양: ' + ', '.join(f'{d} {v:g}mL' for d, v in run.now.items()))
-        items = run.recipe(target) if ('pour' in steps and target) else parse_ml(pour_txt)
+        # pour 를 적었으면 그대로 붓고 target 은 fix 비교에만 씀 (대시보드 색상환에서 고른 색)
+        items = parse_ml(pour_txt) if pour_txt else (run.recipe(target) if ('pour' in steps and target) else [])
         print('\n이어서 돌릴 동작: ' + ' → '.join(steps))
         if 'pour' in steps:
             print('붓기: ' + (', '.join(f'{s} {m:g}mL' for s, m, _ in items if m > 0) or '없음'))
@@ -246,7 +280,10 @@ def main(args=None):
             elif input('한 번에 움직이려면 MOVE 입력: ').strip() != 'MOVE':
                 print('취소했어요.')
                 return
+        run.save(state='running', steps=steps, label=label, target=target,
+                 pour=[dict(src=s_, ml=m_, have=h_) for s_, m_, h_ in items], step='')
         for s in steps:
+            run.save(step=s, sub='')
             if s == 'pour':
                 run.pour_list(items)
             elif s == 'measure':
@@ -256,15 +293,22 @@ def main(args=None):
             else:
                 getattr(run, s)()
         print('\n사이클을 모두 끝냈어요.')
+        run.save(state='done', step='', sub='')
+        run.note('사이클 끝')
         if run.last:
             print(f'마지막 색: RGB {run.last["rgb"]}  A {run.last["A"]}' + (f'  (목표 RGB {target})' if target else ''))
         print('넣은 양: ' + ', '.join(f'{d} {v:g}mL' for d, v in run.now.items()))
     except Stop as e:
         print('\n멈춤:', e)
         code = 1
+        if 'run' in locals():
+            run.save(state='failed', error=str(e))
+            run.note(f'멈춤: {e}')
     except KeyboardInterrupt:
         print('\nCtrl+C: 사이클을 멈춰요')
         code = 1
+        if 'run' in locals():
+            run.save(state='failed', error='Ctrl+C')
     raise SystemExit(code)
 
 

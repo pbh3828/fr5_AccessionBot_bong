@@ -30,13 +30,26 @@ def main():
     lo, hi, dmm = c['hsv_lo'], c['hsv_hi'], float(c['diameter_mm'])
     w, h = (int(v) for v in a.res.split('x'))
 
-    import pyrealsense2 as rs
-    pipe, cfg = rs.pipeline(), rs.config()
-    cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, 30)
-    prof = pipe.start(cfg)
-    intr = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
-    K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1.0]])
-    print(f'D435 {w}x{h}  fx {intr.fx:.0f}.  클릭 = HSV, m = 마스크, q = 끝')
+    from cm_teach_test import cam_client
+    url = cam_client.server_url()
+    if url:                                    # 12-29 cam_server 가 켜져 있으면 거기서 받음
+        rc = cam_client.RemoteD435(url)
+        K, w, h = rc.K, int(rc.info['w']), int(rc.info['h'])
+        grab, stop = rc.read, (lambda: None)
+        print(f'D435: cam_server({url}) 에서 받아요')
+    else:
+        import pyrealsense2 as rs
+        pipe, cfg = rs.pipeline(), rs.config()
+        cfg.enable_stream(rs.stream.color, w, h, rs.format.bgr8, 30)
+        prof = pipe.start(cfg)
+        intr = prof.get_stream(rs.stream.color).as_video_stream_profile().get_intrinsics()
+        K = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1.0]])
+
+        def grab():
+            fr = pipe.wait_for_frames().get_color_frame()
+            return np.asanyarray(fr.get_data()).copy() if fr else None
+        stop = pipe.stop
+    print(f'D435 {w}x{h}  fx {K[0, 0]:.0f}.  클릭 = HSV, m = 마스크, q = 끝')
 
     state = {'img': None, 'mask': False}
 
@@ -49,10 +62,9 @@ def main():
     cv2.setMouseCallback('cap_view', on_mouse)
     try:
         while True:
-            fr = pipe.wait_for_frames().get_color_frame()
-            if not fr:
+            img = grab()
+            if img is None:
                 continue
-            img = np.asanyarray(fr.get_data()).copy()
             state['img'] = img
             out = cv2.cvtColor(rs_circle.mask_hsv(img, lo, hi), cv2.COLOR_GRAY2BGR) if state['mask'] else img.copy()
             cs = rs_circle.find_circles(img, lo, hi, int(c.get('min_px', 25)), int(c.get('max_px', 400)),
@@ -78,7 +90,7 @@ def main():
             if k == ord('m'):
                 state['mask'] = not state['mask']
     finally:
-        pipe.stop()
+        stop()
         cv2.destroyAllWindows()
 
 

@@ -1,0 +1,6 @@
+# 시연 색 (12-29 로봇으로 확인). cycle 의 label 로 찾는다. target_a = 목표 흡광도 (R, G, B)
+G:   {name: 초록,     pour: "B=4:25,Y=4:25",     target_a: [0.10, 0.03, 0.13]}
+SKY: {name: 하늘색,   pour: "B=6:25",            target_a: [0.16, 0.03, 0.00]}
+OR:  {name: 주황,     pour: "R=1.5:25,Y=6:25",   target_a: [0.00, 0.32, 0.67]}
+PU:  {name: 보라·갈색, pour: "R=1.5:25,B=6:25",   target_a: [0.15, 0.34, 0.50]}
+LG:  {name: 연두,     pour: "B=4:25,Y=8:25",     target_a: [0.09, 0.03, 0.22]}

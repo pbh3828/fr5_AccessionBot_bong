@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FR5 조색 로봇 · 디지털 트윈</title>
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+    "urdf-loader": "https://cdn.jsdelivr.net/npm/urdf-loader@0.12.6/src/URDFLoader.js"
+  }
+}
+</script>
+</head>
+<body>
+<header>
+  <div class="title">FR5 조색 로봇 <span>디지털 트윈</span></div>
+  <div class="chips">
+    <span class="chip" id="chip-robot">로봇</span>
+    <button id="estop" class="estop" title="로봇 지금 동작 멈춤 + 사이클 멈춤 (Esc 키도 됨). 진짜 비상은 E-STOP 버튼">STOP</button>
+    <span class="chip" id="chip-d435">D435</span>
+    <span class="chip" id="chip-c922">C922</span>
+    <span class="chip" id="chip-cycle">사이클</span>
+    <span class="clock" id="clock"></span>
+  </div>
+</header>
+
+<main>
+  <section class="panel twin">
+    <div class="panel-head">
+      <h2>3D 트윈</h2>
+      <div class="head-right">
+        <span id="twin-note">모델 불러오는 중…</span>
+        <button id="twin-reset">물건 자리 처음으로</button>
+        <button id="view-reset">시점 처음으로</button>
+      </div>
+    </div>
+    <div id="viewport"><div class="twin-hud"><span class="chip" id="chip-grip">그리퍼</span><span id="twin-msg"></span></div></div>
+    <div class="joints" id="joints"></div>
+  </section>
+
+  <section class="panel cam">
+    <div class="panel-head"><h2>C922 · 색 측정 카메라</h2><span class="sub" id="c922-info"></span></div>
+    <div class="cam-box"><img id="cam-c922" alt="C922 실시간 영상"><div class="cam-off" id="c922-off">영상 없음</div></div>
+  </section>
+
+  <section class="panel cam">
+    <div class="panel-head"><h2>D435 · 손목 카메라</h2><span class="sub" id="d435-info"></span></div>
+    <div class="cam-box"><img id="cam-d435" alt="D435 실시간 영상"><div class="cam-off" id="d435-off">영상 없음</div></div>
+  </section>
+
+  <section class="panel result">
+    <div class="panel-head"><h2>목표 색 · 결과</h2><span class="sub" id="label"></span></div>
+    <div class="pick">
+      <div class="wheel-box">
+        <canvas id="wheel" width="240" height="240"></canvas>
+        <label class="val">진하기 <input type="range" id="val" min="35" max="100" value="100"></label>
+        <div class="hint">진한 곳 = 로봇이 만들 수 있는 색 · 클릭해서 고르기</div>
+      </div>
+      <div class="pick-right">
+        <div class="swatches3">
+          <div class="sw"><div class="sw-color" id="sw-pick"></div><div class="sw-label">고른 색</div><div class="sw-a" id="a-pick">—</div></div>
+          <div class="sw"><div class="sw-color" id="sw-target"></div><div class="sw-label" id="target-label">목표 (만들 수 있는 색)</div><div class="sw-a" id="a-target">—</div></div>
+          <div class="sw"><div class="sw-color" id="sw-meas"></div><div class="sw-label">로봇이 만든 색</div><div class="sw-a" id="a-meas">—</div></div>
+        </div>
+        <div class="sw-vs" id="verdict">—</div>
+        <div class="recipe" id="recipe"></div>
+        <div class="pick-recipe" id="pick-recipe">색상환에서 색을 고르세요</div>
+        <div class="cmd-row">
+          <button id="pick-use" disabled>이 색으로 정하기</button>
+          <button id="pick-copy" disabled>명령 복사</button>
+        </div>
+        <div class="run-row">
+          <select id="run-color"><option value="">— 실행할 색 —</option></select>
+          <label><input type="checkbox" id="run-dry"> 연습(안 움직임)</label>
+          <button id="run-go" class="go">▶ 로봇 실행</button>
+          <button id="run-stop" class="stop">■ 멈춤</button>
+        </div>
+        <div class="run-msg" id="run-msg"></div>
+        <code class="cmd" id="pick-cmd"></code>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel steps">
+    <div class="panel-head"><h2>진행 단계</h2><span class="sub" id="cycle-state"></span></div>
+    <ol id="steps"></ol>
+    <div class="now-sub" id="now-sub"></div>
+  </section>
+
+  <section class="panel side">
+    <div class="panel-head"><h2>튜브 남은 양</h2><div class="head-right"><span id="tube-msg"></span><button id="tube-edit">고치기</button></div></div>
+    <div id="tubes"></div>
+    <div id="tube-form" class="tube-form" hidden>
+      <label><i class="dot" style="background:#d3212d"></i>빨강 <input type="number" step="0.5" min="0" max="50" data-k="R"></label>
+      <label><i class="dot" style="background:#1f5fd6"></i>파랑 <input type="number" step="0.5" min="0" max="50" data-k="B"></label>
+      <label><i class="dot" style="background:#f2c31a"></i>노랑 <input type="number" step="0.5" min="0" max="50" data-k="Y"></label>
+      <label><i class="dot" style="background:#bfe3ff"></i>물 <input type="number" step="0.5" min="0" max="50" data-k="W"></label>
+      <button id="tube-full">모두 25</button><button id="tube-save" class="go">저장</button><button id="tube-cancel">닫기</button>
+    </div>
+    <div class="panel-head small"><h2>최근 측정</h2></div>
+    <table class="meas"><tbody id="meas"></tbody></table>
+  </section>
+
+  <section class="panel logbox">
+    <div class="panel-head"><h2>로그</h2><span class="sub" id="log-info"></span></div>
+    <div class="log" id="log"></div>
+  </section>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

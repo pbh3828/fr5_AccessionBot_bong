@@ -157,7 +157,46 @@ def level_to_ml(pts, y):
     return float(a * y + b)
 
 
+class RemoteC922:
+    """CAM_SERVER 가 있으면 cam_server 에서 C922 영상을 받는다 (12-29). 노출은 서버 값 (바꾸면 서버도 바뀜)."""
+
+    def __init__(self, exposure=None, url=None):
+        from cm_teach_test.cam_client import RemoteCam
+        try:
+            self.rc = RemoteCam('c922', url)
+        except RuntimeError as e:
+            raise SystemExit(str(e))
+        self.exposure = float(self.rc.info.get('exposure', 96))
+        if exposure is not None and abs(float(exposure) - self.exposure) > 0.5:
+            self.set_exposure(exposure)
+
+    def set_exposure(self, v):
+        import urllib.request
+        self.exposure = max(3.0, min(2047.0, float(v)))
+        try:
+            urllib.request.urlopen(f'{self.rc.base}/c922/exposure?v={self.exposure:g}', timeout=3).read()
+        except OSError:
+            pass
+
+    def read(self):
+        return self.rc.read()
+
+    def close(self):
+        pass
+
+
 class Cam:
+    def __new__(cls, *a, **k):
+        # cam_server 가 켜져 있으면 카메라는 그쪽이 잡고 있다 → 거기서 받는다 (12-29)
+        import sys as _sys
+        _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'cm_teach_test'))
+        from cm_teach_test import cam_client
+        url = cam_client.server_url()
+        if url:
+            print(f'C922: cam_server({url}) 에서 받아요')
+            return RemoteC922(k.get('exposure', a[1] if len(a) > 1 else None), url)
+        return super().__new__(cls)
+
     def __init__(self, index, exposure=None, w=1280, h=720):
         self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)

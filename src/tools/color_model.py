@@ -172,16 +172,16 @@ def main():
     ap.add_argument('--now', help='fix: 이미 넣은 양, 예: R=0,B=3.5,Y=3.5')
     ap.add_argument('--tol', type=float, default=0.02, help='fix: 이 오차(A) 안이면 더 안 부음')
     ap.add_argument('--tubes', default=DEFAULT_TUBES)
-    ap.add_argument('--set', help='tubes: 남은 양 정하기, 예: R=25,B=25,Y=25,W=25')
-    ap.add_argument('--use', help='tubes: 따른 만큼 빼기, 예: B=4')
+    ap.add_argument('--set', action='append', help='tubes: 남은 양 정하기, 예: R=25,B=25,Y=25,W=25 (여러 번 써도 됨)')
+    ap.add_argument('--use', action='append', help='tubes: 따른 만큼 빼기, 예: B=4')
     a = ap.parse_args()
 
     if a.cmd == 'tubes':
         t = load_tubes(a.tubes)
         if a.set:
-            t.update(parse_ml(a.set))
+            t.update(parse_ml(','.join(a.set)))
         if a.use:
-            for k, v in parse_ml(a.use).items():
+            for k, v in parse_ml(','.join(a.use)).items():
                 t[k] = round(t.get(k, 0.0) - v, 2)
         if a.set or a.use:
             save_tubes(a.tubes, t)
