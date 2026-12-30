@@ -41,7 +41,7 @@ MODEL = 'src/tools/color_model.py'
 MEASURE = 'src/tools/color_measure.py'
 STATUS = 'data/status.json'       # 대시보드가 읽는 진행 상태 (12-29)
 MIN_LEFT = 3.5                     # 따르기 표 끝(90°에서 3mL 남음) + 여유
-MAX_HAVE = 25.0                    # 따르기 표 시작 (80°에서 25mL)
+MAX_HAVE = 30.0                    # 12-30: 파랑·노랑은 30mL 로 채움 (표가 30 부터). 빨강 표는 25 부터라 25 로 채우기
 
 
 class Stop(Exception):

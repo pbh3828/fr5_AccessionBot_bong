@@ -34,6 +34,7 @@ function gripMatrix(tcp, mm) {       // 손가락 자리 (공구 z 로 mm 앞)
 const upright = p => new THREE.Matrix4().makeTranslation(p[0]/1000, p[1]/1000, p[2]/1000);
 const dist3 = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1], a[2]-b[2]);
 const aToRgb = A => A.map(a => Math.round(Math.max(0, Math.min(255, 255 * Math.pow(10, -Math.max(0, a))))));   // 물 = 흰색
+const FULL = {R: 30, B: 30, Y: 30, W: 25};   // 12-30: 색소는 30mL 로 채움
 const rgbToA = rgb => rgb.map(v => -Math.log10(Math.max(4, v) / 255));
 const css = rgb => `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`;
 
@@ -182,7 +183,7 @@ function makeRack(r) {
   const c0 = Math.max(0, Math.floor((RACK.cols - 1 - span) / 2));          // 꽂힌 자리들을 가운데 칸에
   const colX = c => (c - (RACK.cols - 1) / 2) * RACK.pitch, rowY = q => (q - (RACK.rows - 1) / 2) * RACK.pitch;
   const n0 = H.map(h => h.dot(nrm)).reduce((a, b) => a + b, 0) / H.length;
-  const cAlong = smin - colX(c0), cAcross = n0 - rowY(r.row ?? (String(r.name).startsWith('색소') ? 0 : RACK.row));           // 랙 가운데
+  const cAlong = smin - colX(c0), cAcross = n0 - rowY(r.row ?? 0);           // 랙 가운데
   const center = dir.clone().multiplyScalar(cAlong).add(nrm.clone().multiplyScalar(cAcross));
   const mat = new THREE.MeshStandardMaterial({color: 0xf7f8fa, roughness: .6, side: THREE.DoubleSide});
   const hx = RACK.L / 2, hy = RACK.W / 2;
@@ -309,7 +310,7 @@ function render(st) {
 
   // 튜브 막대
   $('#tubes').innerHTML = ['R', 'B', 'Y', 'W'].map(d => {
-    const v0 = tubes[d]; const v = v0 == null || v0 < 0 ? null : v0; const pct = v == null ? 0 : Math.max(0, Math.min(100, v / 25 * 100));
+    const v0 = tubes[d]; const v = v0 == null || v0 < 0 ? null : v0; const pct = v == null ? 0 : Math.max(0, Math.min(100, v / (FULL[d] || 25) * 100));
     return `<div class="tube-row"><span><i class="dot" style="background:${DYE_COLOR[d]}"></i>${DYE_NAME[d]}</span>` +
       `<div class="bar"><i style="width:${pct}%;background:${DYE_COLOR[d]}"></i></div><span>${v == null ? '—' : v + 'mL'}</span></div>`;
   }).join('');
@@ -336,7 +337,7 @@ function render(st) {
 // ------------------------------------------------------------ 색상환 (만들 수 있는 색만 진하게)
 // 로봇 붓기 제약: 색마다 0 또는 2.5mL 이상, 0.5mL 단위, 합계 10mL 이하 (물 20mL 에)
 const PICK = {recipes: null, key: '', sel: null, chosen: null, err: null};
-const R_STEP = 0.5, R_MIN = {R: 2.5, B: 2.5, Y: 2.5}, R_TOTAL = 10;   // 12-29: 1~2mL 는 따르기 표 시작 부분이라 정확히 안 나옴 → 2.5 이상만
+const R_STEP = 0.5, R_MIN = {R: 2.0, B: 2.0, Y: 2.5}, R_TOTAL = 10;   // 12-30 30mL 시험: 파랑 2mL(79.4°)는 됨, 노랑은 0→1.5 로 뛰어서 2.5 부터, 빨강 2mL(79°)부터
 const wheel = $('#wheel'), wctx = wheel.getContext('2d');
 
 function buildRecipes(m) {
@@ -511,7 +512,7 @@ $('#tube-edit').addEventListener('click', () => {
   if (!f.hidden) f.querySelectorAll('input').forEach(i => { const v = t[i.dataset.k]; i.value = v == null || v < 0 ? '' : v; });
 });
 $('#tube-cancel').addEventListener('click', () => { $('#tube-form').hidden = true; });
-$('#tube-full').addEventListener('click', () => { $('#tube-form').querySelectorAll('input').forEach(i => { i.value = 25; }); });
+$('#tube-full').addEventListener('click', () => { $('#tube-form').querySelectorAll('input').forEach(i => { i.value = FULL[i.dataset.k]; }); });
 $('#tube-save').addEventListener('click', async () => {
   if (S && S.run && S.run.running && !confirm('사이클이 돌고 있어요. 그래도 남은 양을 바꿀까요?')) return;
   const data = {};

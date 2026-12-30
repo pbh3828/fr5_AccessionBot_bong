@@ -196,7 +196,7 @@ def scene():
     if o:
         out['objects']['cap'] = o
     # 튜브 랙 2개: 색소·물 튜브 랙, MIX·깔때기 랙 (구멍 = 꽂힌 자리 xy, 바닥 = 튜브 바닥 높이)
-    # row: 꽂힌 줄 (0 = 로봇 쪽 줄, 1 = 가운데, 2 = 먼 줄). 12-29: 색소·물은 로봇 쪽 줄, MIX·깔때기는 같은 줄 양 끝
+    # row: 꽂힌 줄 (0 = 로봇 쪽 줄, 1 = 가운데, 2 = 먼 줄). 12-30: 두 랙 모두 로봇 쪽 줄 (MIX·깔때기는 그 줄 양 끝)
     TUBE_BELOW = 85.0     # 잡는 점 → 랙 바닥. 튜브가 랙 위로 30mm 나옴(12-29 잼), 잡는 점은 튜브 위에서 15mm → 랙 윗판 = 잡는 점 -15
     racks = []
     src_pts = [t['grip'] for t in out['tubes'].values()]
@@ -209,7 +209,7 @@ def scene():
     if 'funnel' in out['objects']:
         mix_holes.append(out['objects']['funnel']['home'])
     if out.get('mix'):
-        racks.append(dict(name='MIX·깔때기 랙', row=1, holes=[p_[:2] for p_ in mix_holes], bottom=out['mix']['grip'][2] - TUBE_BELOW))
+        racks.append(dict(name='MIX·깔때기 랙', row=0, holes=[p_[:2] for p_ in mix_holes], bottom=out['mix']['grip'][2] - TUBE_BELOW))
     out['racks'] = racks
     return out
 

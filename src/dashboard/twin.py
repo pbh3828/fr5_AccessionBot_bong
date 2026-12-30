@@ -113,7 +113,9 @@ class Twin:
         self._closed_done = False
         self._held_pct = None
         self.events = []
-        self.load()
+        self._cycle = None
+        # 12-30: 서버를 켜면 늘 처음 자리(물 튜브는 노랑 옆 칸, MIX 칸은 비어 있음)에서 시작
+        self.reset()
 
     # ----- 저장
     def save(self):
@@ -227,6 +229,15 @@ class Twin:
 
     def update(self, tcp, pct, status):
         now = time.time()
+        st_ = status or {}
+        # 새 사이클이 시작되면 (물 튜브를 옮기기 전) 처음 자리로
+        if st_.get('state') == 'running' and st_.get('cycle_id') != self._cycle:
+            first = self._cycle is None
+            self._cycle = st_.get('cycle_id')
+            if not first and not self.held_key() and (st_.get('steps') or [''])[0] == 'water' and st_.get('step') == 'water':
+                self.reset()
+        elif st_.get('state') != 'running' and self._cycle is None:
+            self._cycle = st_.get('cycle_id')
         step = (status or {}).get('step') if (status or {}).get('state') == 'running' else None
         if pct is None:
             self.grip.update(pct=None, width=None, state='?')
